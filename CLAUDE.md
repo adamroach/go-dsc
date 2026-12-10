@@ -149,6 +149,32 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - `FuzzDecode` checks decode → encode → decode round trips; run it with
   `make fuzz FUZZTIME=5m`.
 
+## The `it100` and `transport` packages
+
+- `it100` declares the interfaces it needs (`Dialer`, `BaudSetter`,
+  `InputFlusher`). `transport.Serial`/`TCP` satisfy them structurally,
+  without either package importing the other. This keeps `it100` on the
+  standard library only (`transport` pulls in `go.bug.st/serial`).
+  `transport_test.go` asserts the interfaces match.
+- `Client.Run` loops over sessions: dial → flush input → startup → serve,
+  with backoff that doubles from 1s to 1m and resets after a healthy session.
+  A session ends on any read or write error. `bufio.Scanner` turns endless
+  empty reads from a vanished USB device into `io.ErrNoProgress`, so the
+  client reconnects instead of spinning (old TODO #13).
+- One writer goroutine sends one command at a time and waits for `500` with a
+  matching code (or `501`) or the ACK timeout. A lost ACK fails that one
+  command with `ErrAckTimeout`; the queue keeps moving.
+- Startup: with `WithBaudRate` on a `BaudSetter` connection, probe with `Poll`
+  at the target speed, then at the others; if the module answers at another
+  speed, send `BaudRateChange` and switch. This replaces `set-baud.pl`.
+  Otherwise just `Poll`. Then: time stamps off, optional time sync, virtual
+  keypad on/off, labels request, status request.
+- Handlers (`OnMessage`) run synchronously on the read goroutine, in order.
+  They must not block; the daemon's event bus does buffering.
+- `it100test.Sim` is a fake panel on `net.Pipe` with a simulated baud rate
+  (mismatched traffic is garbled). Client tests run in `testing/synctest`
+  bubbles, so timeouts and backoff run on a fake clock with no real sleeps.
+
 ## Conventions
 
 - Use the `Makefile` for routine tasks rather than ad-hoc `go` commands, and
