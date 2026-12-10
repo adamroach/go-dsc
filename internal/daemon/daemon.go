@@ -13,9 +13,11 @@ import (
 
 	"github.com/adamroach/go-dsc/internal/config"
 	"github.com/adamroach/go-dsc/internal/eventbus"
+	"github.com/adamroach/go-dsc/internal/grpcapi"
 	"github.com/adamroach/go-dsc/internal/hooks"
 	"github.com/adamroach/go-dsc/internal/httpapi"
 	"github.com/adamroach/go-dsc/internal/logging"
+	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/adamroach/go-dsc/it100"
 	"github.com/adamroach/go-dsc/panel"
 	"github.com/adamroach/go-dsc/protocol"
@@ -46,7 +48,9 @@ type Daemon struct {
 	client *it100.Client
 	bus    *eventbus.Bus
 	hooks  *hooks.Runner
+	view   *view.Service
 	http   *httpapi.Server // nil when http.listen is empty
+	grpc   *grpcapi.Server // nil when grpc.listen is empty
 }
 
 // New builds a daemon from cfg. Call Run to start it.
@@ -81,15 +85,17 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 	}
 	d.client = it100.New(dialer, clientOpts...)
 	d.client.OnMessage(d.handle)
+	d.view = view.New(view.Options{Panel: d.panel, Commands: d.client, Bus: d.bus, Log: d.log.Named("view")})
 	if cfg.HTTP.Listen != "" || opts.HTTP {
-		listen := cfg.HTTP.Listen
-		if opts.HTTP {
-			listen = "" // the test serves Handler itself
-		}
 		d.http = httpapi.New(httpapi.Options{
-			Panel: d.panel, Commands: d.client, Bus: d.bus, Log: d.log.Named("http"),
-			Token: cfg.HTTP.Token, Listen: listen,
+			View: d.view, Log: d.log.Named("http"), Token: cfg.HTTP.Token, Listen: cfg.HTTP.Listen,
 			CertFile: cfg.HTTP.CertFile, KeyFile: cfg.HTTP.KeyFile,
+		})
+	}
+	if cfg.GRPC.Listen != "" {
+		d.grpc = grpcapi.New(grpcapi.Options{
+			View: d.view, Log: d.log.Named("grpc"), Token: cfg.GRPC.Token, Listen: cfg.GRPC.Listen,
+			CertFile: cfg.GRPC.CertFile, KeyFile: cfg.GRPC.KeyFile,
 		})
 	}
 	return d, nil
@@ -114,6 +120,9 @@ func (d *Daemon) HTTPHandler() http.Handler {
 	return d.http.Handler()
 }
 
+// View returns the clients' view of the panel.
+func (d *Daemon) View() *view.Service { return d.view }
+
 // Bus returns the event bus.
 func (d *Daemon) Bus() *eventbus.Bus { return d.bus }
 
@@ -127,8 +136,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 	hookEvents := d.bus.Subscribe("hooks", 256)
 	g.Go(func() error { return d.hooks.Run(ctx, hookEvents) })
 	g.Go(func() error { return d.client.Run(ctx) })
-	if d.http != nil {
+	g.Go(func() error { return d.view.Run(ctx) })
+	if d.http != nil && d.cfg.Load().HTTP.Listen != "" {
 		g.Go(func() error { return d.http.Run(ctx) })
+	}
+	if d.grpc != nil {
+		g.Go(func() error { return d.grpc.Run(ctx) })
 	}
 	err := g.Wait()
 	d.bus.Close()
@@ -147,6 +160,9 @@ func (d *Daemon) Reload(next *config.Config) {
 	d.hooks.SetConfig(next.Hooks)
 	if d.http != nil {
 		d.http.SetToken(next.HTTP.Token)
+	}
+	if d.grpc != nil {
+		d.grpc.SetToken(next.GRPC.Token)
 	}
 	d.log.Info("configuration reloaded", zap.Int("renamed", len(changes)))
 	if restart := prev.RestartNeeded(next); len(restart) > 0 {

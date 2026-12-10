@@ -1,0 +1,270 @@
+// The dscd panel API: the state of a DSC PowerSeries alarm panel, a live
+// stream of its changes, and commands. dscd serves it; the dsc command is
+// its reference client.
+//
+// With a token configured, every call needs the metadata
+// "authorization: Bearer <token>".
+syntax = "proto3";
+
+package dsc.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/adamroach/go-dsc/api/dsc/v1;dscv1";
+
+service PanelService {
+  // GetState returns everything: link, zones, partitions, keypad, troubles.
+  rpc GetState(GetStateRequest) returns (GetStateResponse);
+  // ListActivity returns recent events for people, oldest first.
+  rpc ListActivity(ListActivityRequest) returns (ListActivityResponse);
+  // WatchEvents streams the full state, then each change. It sends the
+  // full state again if the client fell behind and changes were lost.
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
+
+  // Commands return once the IT-100 acknowledges them; their outcome (the
+  // partition arming, or an invalid access code) arrives as events. They
+  // fail with UNAVAILABLE when the IT-100 is disconnected, INVALID_ARGUMENT
+  // or NOT_FOUND for bad requests, DEADLINE_EXCEEDED when the IT-100
+  // doesn't answer, and ABORTED when it rejects the command.
+
+  // Arm arms a partition.
+  rpc Arm(ArmRequest) returns (ArmResponse);
+  // Disarm disarms a partition with an access code.
+  rpc Disarm(DisarmRequest) returns (DisarmResponse);
+  // PressKeys presses keys on the virtual keypad.
+  rpc PressKeys(PressKeysRequest) returns (PressKeysResponse);
+  // Panic raises a fire, ambulance or police panic alarm.
+  rpc Panic(PanicRequest) returns (PanicResponse);
+  // TriggerOutput activates a command output (PGM).
+  rpc TriggerOutput(TriggerOutputRequest) returns (TriggerOutputResponse);
+}
+
+message GetStateRequest {}
+
+message GetStateResponse {
+  State state = 1;
+}
+
+message ListActivityRequest {}
+
+message ListActivityResponse {
+  repeated Activity activities = 1;
+}
+
+message WatchEventsRequest {}
+
+message WatchEventsResponse {
+  oneof event {
+    State state = 1;
+    Zone zone = 2;
+    Partition partition = 3;
+    Keypad keypad = 4;
+    Troubles troubles = 5;
+    Thermostat thermostat = 6;
+    Link link = 7;
+    Activity activity = 8;
+  }
+}
+
+enum ArmMode {
+  ARM_MODE_UNSPECIFIED = 0; // away
+  ARM_MODE_AWAY = 1;
+  ARM_MODE_STAY = 2;
+  // Stay with no entry delay.
+  ARM_MODE_NIGHT = 3;
+}
+
+message ArmRequest {
+  int32 partition = 1;
+  ArmMode mode = 2;
+  // An access code, 4 or 6 digits; only with away. Without one, the panel
+  // arms without a code or asks dscd for the configured one.
+  string code = 3;
+}
+
+message ArmResponse {}
+
+message DisarmRequest {
+  int32 partition = 1;
+  // The access code, 4 or 6 digits.
+  string code = 2;
+}
+
+message DisarmResponse {}
+
+message PressKeysRequest {
+  // Up to 32 of 0-9 * # F A P a-e (function keys 1-5) < > = (both arrows).
+  string keys = 1;
+  // Hold the key (one only) for a long press.
+  bool hold = 2;
+}
+
+message PressKeysResponse {}
+
+enum PanicType {
+  PANIC_TYPE_UNSPECIFIED = 0;
+  PANIC_TYPE_FIRE = 1;
+  PANIC_TYPE_AMBULANCE = 2;
+  PANIC_TYPE_POLICE = 3;
+}
+
+message PanicRequest {
+  PanicType type = 1;
+}
+
+message PanicResponse {}
+
+message TriggerOutputRequest {
+  int32 partition = 1;
+  // 1-4.
+  int32 output = 2;
+}
+
+message TriggerOutputResponse {}
+
+// The model. It matches the HTTP API's JSON.
+
+message State {
+  google.protobuf.Timestamp time = 1;
+  Link link = 2;
+  // All 64 zones, in order.
+  repeated Zone zones = 3;
+  // The partitions the panel has reported.
+  repeated Partition partitions = 4;
+  Keypad keypad = 5;
+  Troubles troubles = 6;
+  repeated Thermostat thermostats = 7;
+  string firmware = 8;
+}
+
+// The connection between dscd and the IT-100.
+message Link {
+  bool connected = 1;
+  // When the link last went up or down; unset if it hasn't changed since
+  // dscd started.
+  google.protobuf.Timestamp since = 2;
+  string error = 3;
+}
+
+message Zone {
+  int32 number = 1;
+  string name = 2;
+  // Whether the name came from configuration or a non-default label.
+  bool named = 3;
+  // Whether the panel has reported the zone.
+  bool seen = 4;
+  bool open = 5;
+  bool alarm = 6;
+  bool tamper = 7;
+  bool fault = 8;
+  bool low_battery = 9;
+  // When open last changed; unset until it changes after dscd starts.
+  google.protobuf.Timestamp changed = 10;
+}
+
+enum PartitionStatus {
+  PARTITION_STATUS_UNSPECIFIED = 0;
+  PARTITION_STATUS_ALARM = 1;
+  PARTITION_STATUS_ENTRY_DELAY = 2;
+  PARTITION_STATUS_EXIT_DELAY = 3;
+  PARTITION_STATUS_ARMED_AWAY = 4;
+  PARTITION_STATUS_ARMED_STAY = 5;
+  PARTITION_STATUS_ARMED_ZERO_ENTRY_AWAY = 6;
+  PARTITION_STATUS_ARMED_ZERO_ENTRY_STAY = 7;
+  PARTITION_STATUS_READY = 8;
+  PARTITION_STATUS_READY_TO_FORCE_ARM = 9;
+  PARTITION_STATUS_NOT_READY = 10;
+}
+
+message Partition {
+  int32 number = 1;
+  string name = 2;
+  bool named = 3;
+  // A summary of the flags below, most important first.
+  PartitionStatus status = 4;
+  bool ready = 5;
+  bool ready_to_force_arm = 6;
+  bool armed = 7;
+  bool alarm = 8;
+  bool exit_delay = 9;
+  bool entry_delay = 10;
+  // The keypad trouble light.
+  bool trouble = 11;
+  bool lockout = 12;
+  // Who last armed or disarmed with a code.
+  int32 last_user = 13;
+  string last_user_name = 14;
+  // When armed last changed; unset until it changes after dscd starts.
+  google.protobuf.Timestamp changed = 15;
+}
+
+enum LedState {
+  LED_STATE_UNSPECIFIED = 0;
+  LED_STATE_OFF = 1;
+  LED_STATE_ON = 2;
+  LED_STATE_FLASHING = 3;
+}
+
+enum CursorType {
+  CURSOR_TYPE_UNSPECIFIED = 0;
+  CURSOR_TYPE_OFF = 1;
+  CURSOR_TYPE_UNDERLINE = 2;
+  CURSOR_TYPE_BLOCK = 3;
+}
+
+// The virtual keypad.
+message Keypad {
+  // The two 16-character LCD lines.
+  repeated string lcd = 1;
+  // Each LED by name: ready, armed, memory, bypass, trouble, program, fire,
+  // backlight, ac.
+  map<string, LedState> leds = 2;
+  CursorType cursor = 3;
+  int32 cursor_line = 4;
+  int32 cursor_column = 5;
+}
+
+message Troubles {
+  repeated Trouble active = 1;
+}
+
+message Trouble {
+  // A stable identifier, e.g. "ac" or "wireless_key_battery_3".
+  string id = 1;
+  string title = 2;
+}
+
+// Readings in the panel's units.
+message Thermostat {
+  int32 number = 1;
+  int32 indoor = 2;
+  int32 outdoor = 3;
+  int32 cool_point = 4;
+  int32 heat_point = 5;
+}
+
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_INFO = 1;
+  SEVERITY_TROUBLE = 2;
+  SEVERITY_ALARM = 3;
+}
+
+// Something that happened, for people to read.
+message Activity {
+  google.protobuf.Timestamp time = 1;
+  // e.g. zone_open, user_opening, link_down.
+  string event = 2;
+  // The IT-100 message code, e.g. 609; 0 for link events.
+  int32 code = 3;
+  string title = 4;
+  Severity severity = 5;
+  int32 zone = 6;
+  string zone_name = 7;
+  int32 partition = 8;
+  string partition_name = 9;
+  int32 user = 10;
+  string user_name = 11;
+  // The message's fields, as text, with secrets redacted.
+  map<string, string> fields = 12;
+}

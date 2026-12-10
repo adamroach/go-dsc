@@ -3,6 +3,8 @@
 GO      ?= go
 BIN_DIR ?= bin
 PKGS    ?= ./...
+# Code generation tools live in their own module (tools/go.mod).
+TOOL    := $(GO) tool -modfile=$(CURDIR)/tools/go.mod
 
 # Every directory under cmd/ is a binary.
 CMDS := $(notdir $(patsubst %/,%,$(wildcard cmd/*/)))
@@ -26,8 +28,18 @@ run: ## Run a binary: make run CMD=<name> ARGS="..."
 	$(GO) run ./cmd/$(CMD) $(ARGS)
 
 .PHONY: generate
-generate: ## Regenerate code (protocol/messages_gen.go from messages.spec, ...)
+generate: ## Regenerate code: protocol messages from messages.spec, gRPC from api/*.proto
 	$(GO) generate $(PKGS)
+	cd api && $(TOOL) buf lint && $(TOOL) buf generate
+
+.PHONY: proto-check
+proto-check: ## Lint api/*.proto and fail if the generated gRPC code is stale
+	@cd api && $(TOOL) buf lint
+	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	(cd api && $(TOOL) buf generate -o "$$tmp") && \
+	for f in $$(cd "$$tmp" && find . -name '*.go'); do \
+		cmp -s "$$tmp/$$f" "api/$$f" || { echo "api/$$f is stale (run 'make generate')"; exit 1; }; \
+	done
 
 .PHONY: fuzz
 fuzz: ## Fuzz the protocol decoder: make fuzz FUZZTIME=5m
@@ -64,15 +76,17 @@ vet: ## Run go vet
 	$(GO) vet $(PKGS)
 
 .PHONY: tidy
-tidy: ## Tidy go.mod and go.sum
+tidy: ## Tidy go.mod and go.sum (and tools/go.mod)
 	$(GO) mod tidy
+	cd tools && $(GO) mod tidy
 
 .PHONY: tidy-check
-tidy-check: ## Fail if go.mod or go.sum are not tidy
+tidy-check: ## Fail if go.mod or go.sum (or tools/go.mod) are not tidy
 	$(GO) mod tidy -diff
+	cd tools && $(GO) mod tidy -diff
 
 .PHONY: check
-check: fmt-check fix-check vet tidy-check test ## Run every check (what CI should run)
+check: fmt-check fix-check vet tidy-check proto-check test ## Run every check (what CI should run)
 
 .PHONY: clean
 clean: ## Remove build output

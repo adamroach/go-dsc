@@ -89,6 +89,7 @@ restart.`,
 	cmd.Flags().Int("baud", 0, "IT-100 speed (serial.baud)")
 	cmd.Flags().String("address", "", "IT-100 network bridge host:port, instead of --device (tcp.address)")
 	cmd.Flags().String("listen", "", `HTTP API and dashboard address; "" turns it off (http.listen)`)
+	cmd.Flags().String("grpc-listen", "", `gRPC API address; "" turns it off (grpc.listen)`)
 	return cmd
 }
 

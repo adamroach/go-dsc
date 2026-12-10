@@ -192,9 +192,11 @@ func TestHTTP(t *testing.T) {
 		{`http: {listen: ":8080"}`, "http.token is required"},
 		{`http: {listen: "0.0.0.0:8080"}`, "http.token is required"},
 		{`http: {listen: "0.0.0.0:8080", token: "0123456789abcdef"}`, ""},
-		{`http: {token: "short"}`, "at least 16"},
+		{`http: {token: "short"}`, "http.token must be at least 16"},
 		{`http: {listen: "nope"}`, "http.listen"},
-		{`http: {cert_file: /x}`, "both http.cert_file and http.key_file"},
+		{`grpc: {listen: "0.0.0.0:53281"}`, "grpc.token is required"},
+		{`grpc: {listen: "0.0.0.0:53281", token: "0123456789abcdef"}`, ""},
+		{`http: {cert_file: /x}`, "http.cert_file and key_file"},
 	} {
 		_, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\n"+tc.yaml+"\n"), nil)
 		switch {

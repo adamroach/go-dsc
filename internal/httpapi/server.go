@@ -40,35 +40,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/adamroach/go-dsc/internal/eventbus"
-	"github.com/adamroach/go-dsc/it100"
-	"github.com/adamroach/go-dsc/panel"
-	"github.com/adamroach/go-dsc/protocol"
+	"github.com/adamroach/go-dsc/internal/view"
 	"go.uber.org/zap"
 )
 
-// Commands sends commands to the panel. *it100.Client implements it.
-type Commands interface {
-	Connected() bool
-	ArmAway(ctx context.Context, partition int) error
-	ArmStay(ctx context.Context, partition int) error
-	ArmNoEntryDelay(ctx context.Context, partition int) error
-	ArmWithCode(ctx context.Context, partition int, code string) error
-	Disarm(ctx context.Context, partition int, code string) error
-	PressKeys(ctx context.Context, keys string) error
-	LongPress(ctx context.Context, key byte) error
-	Panic(ctx context.Context, t protocol.PanicType) error
-	CommandOutput(ctx context.Context, partition, output int) error
-}
-
-var _ Commands = (*it100.Client)(nil)
-
 // Options configures a Server.
 type Options struct {
-	Panel    *panel.Panel
-	Commands Commands
-	Bus      *eventbus.Bus
-	Log      *zap.Logger
+	View *view.Service
+	Log  *zap.Logger
 	// Token, if set, is required for /api/v1.
 	Token string
 	// Listen is the address Run serves on; empty means Run doesn't listen
@@ -76,57 +55,38 @@ type Options struct {
 	Listen string
 	// CertFile and KeyFile turn on HTTPS.
 	CertFile, KeyFile string
-	// HistorySize is how many activity entries to keep; default 200.
-	HistorySize int
 }
 
 // Server is the HTTP API.
 type Server struct {
 	opts    Options
+	view    *view.Service
 	log     *zap.Logger
 	token   atomic.Pointer[string]
-	sub     *eventbus.Subscription
 	handler http.Handler
-
-	mu      sync.Mutex
-	link    Link
-	history []Activity // ring buffer
-	next    int        // where the next entry goes once history is full
 
 	failMu   sync.Mutex
 	failures []time.Time
 }
 
-// Session cookie and login limits.
+// Session cookie, login and stream limits.
 const (
 	cookieName      = "dscd_session"
 	cookieMaxAge    = 30 * 24 * time.Hour
 	maxLoginFails   = 10 // per loginFailWindow, across all clients
 	loginFailWindow = time.Minute
 	maxBody         = 4 << 10
-	maxKeys         = 32
-	sseBuffer       = 512
 	ssePing         = 25 * time.Second
 	sseWriteWait    = 30 * time.Second
-	// commandTimeout bounds a command request. The client waits for a
-	// reconnect rather than failing, so a link that drops mid-request
-	// must not hang the request.
-	commandTimeout = 15 * time.Second
 )
 
-// New returns a server. It starts recording activity at once, so call Run
-// soon after.
+// New returns a server.
 func New(opts Options) *Server {
 	if opts.Log == nil {
 		opts.Log = zap.NewNop()
 	}
-	if opts.HistorySize <= 0 {
-		opts.HistorySize = 200
-	}
-	s := &Server{opts: opts, log: opts.Log}
+	s := &Server{opts: opts, view: opts.View, log: opts.Log}
 	s.SetToken(opts.Token)
-	s.link = Link{Connected: opts.Commands.Connected()}
-	s.sub = opts.Bus.Subscribe("httpapi", 256)
 	s.handler = s.routes()
 	return s
 }
@@ -138,15 +98,8 @@ func (s *Server) SetToken(t string) { s.token.Store(&t) }
 // Handler returns the server's handler.
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// Run records activity and, if Options.Listen is set, serves HTTP until
-// ctx is done.
+// Run serves on Options.Listen until ctx is done.
 func (s *Server) Run(ctx context.Context) error {
-	defer s.sub.Close()
-	go s.track(ctx)
-	if s.opts.Listen == "" {
-		<-ctx.Done()
-		return nil
-	}
 	ln, err := net.Listen("tcp", s.opts.Listen)
 	if err != nil {
 		return fmt.Errorf("http: %w", err)
@@ -196,60 +149,6 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	return nil
 }
 
-// track keeps the link state and activity history current.
-func (s *Server) track(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case e, ok := <-s.sub.C:
-			if !ok {
-				return
-			}
-			s.record(e)
-		}
-	}
-}
-
-func (s *Server) record(e eventbus.Event) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if e.Link != nil {
-		s.link = newLink(e.Link, e.Time)
-	}
-	a, ok := newActivity(e)
-	if !ok {
-		return
-	}
-	if len(s.history) < s.opts.HistorySize {
-		s.history = append(s.history, a)
-		return
-	}
-	s.history[s.next] = a
-	s.next = (s.next + 1) % len(s.history)
-}
-
-// activity returns the history, oldest first.
-func (s *Server) activity() []Activity {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]Activity, 0, len(s.history))
-	out = append(out, s.history[s.next:]...)
-	return append(out, s.history[:s.next]...)
-}
-
-func (s *Server) currentLink() Link {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l := s.link
-	l.Connected = s.opts.Commands.Connected()
-	return l
-}
-
-func (s *Server) state() State {
-	return newState(s.opts.Panel.Snapshot(), s.currentLink(), time.Now())
-}
-
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(h)) }
@@ -257,23 +156,21 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/session", s.session)
 	mux.HandleFunc("POST /api/v1/login", s.login)
 	mux.HandleFunc("POST /api/v1/logout", s.logout)
-	api("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.state()) })
-	api("GET /api/v1/zones", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.state().Zones) })
+	api("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.view.State()) })
+	api("GET /api/v1/zones", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.view.State().Zones) })
 	api("GET /api/v1/zones/{n}", s.zone)
 	api("GET /api/v1/partitions", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.state().Partitions)
+		writeJSON(w, http.StatusOK, s.view.State().Partitions)
 	})
 	api("GET /api/v1/partitions/{n}", s.partition)
-	api("GET /api/v1/keypad", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, newKeypad(s.opts.Panel.Snapshot().Keypad))
-	})
-	api("GET /api/v1/activity", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.activity()) })
+	api("GET /api/v1/keypad", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.view.Keypad()) })
+	api("GET /api/v1/activity", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.view.Activity()) })
 	api("GET /api/v1/events", s.events)
-	api("POST /api/v1/partitions/{n}/arm", s.command(s.arm))
-	api("POST /api/v1/partitions/{n}/disarm", s.command(s.disarm))
-	api("POST /api/v1/partitions/{n}/outputs/{o}", s.command(s.output))
-	api("POST /api/v1/keypad/keys", s.command(s.keys))
-	api("POST /api/v1/panic", s.command(s.panicAlarm))
+	api("POST /api/v1/partitions/{n}/arm", s.arm)
+	api("POST /api/v1/partitions/{n}/disarm", s.disarm)
+	api("POST /api/v1/partitions/{n}/outputs/{o}", s.output)
+	api("POST /api/v1/keypad/keys", s.keys)
+	api("POST /api/v1/panic", s.panicAlarm)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint")
 	})
@@ -283,7 +180,7 @@ func (s *Server) routes() http.Handler {
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		if !s.opts.Commands.Connected() {
+		if !s.view.Connected() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprintln(w, "IT-100 not connected")
 			return
@@ -326,20 +223,6 @@ func (s *Server) authenticated(r *http.Request) bool {
 		return true
 	}
 	return false
-}
-
-// command wraps a handler that sends commands: it fails at once when the
-// IT-100 is disconnected, and bounds the request's time.
-func (s *Server) command(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.opts.Commands.Connected() {
-			writeError(w, http.StatusServiceUnavailable, "the IT-100 is not connected")
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), commandTimeout)
-		defer cancel()
-		h(w, r.WithContext(ctx))
-	}
 }
 
 func (s *Server) authed(h http.Handler) http.Handler {
@@ -416,294 +299,162 @@ func (s *Server) recordFailure() {
 
 // Reading state.
 
-func pathInt(w http.ResponseWriter, r *http.Request, name string, lo, hi int) (int, bool) {
+// pathInt reads path value name, or writes 404.
+func pathInt(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
 	n, err := strconv.Atoi(r.PathValue(name))
-	if err != nil || n < lo || n > hi {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("%s must be %d-%d", name, lo, hi))
+	if err != nil {
+		writeError(w, http.StatusNotFound, name+" must be a number")
 		return 0, false
 	}
 	return n, true
 }
 
 func (s *Server) zone(w http.ResponseWriter, r *http.Request) {
-	n, ok := pathInt(w, r, "n", 1, panel.MaxZones)
-	if !ok {
-		return
+	if n, ok := pathInt(w, r, "n"); ok {
+		z, err := s.view.Zone(n)
+		s.reply(w, z, err)
 	}
-	z, _ := s.opts.Panel.Zone(n)
-	writeJSON(w, http.StatusOK, newZone(z))
-}
-
-// presentPartition reads {n} and checks that the panel has reported it.
-func (s *Server) presentPartition(w http.ResponseWriter, r *http.Request) (panel.Partition, bool) {
-	n, ok := pathInt(w, r, "n", 1, panel.MaxPartitions)
-	if !ok {
-		return panel.Partition{}, false
-	}
-	p, _ := s.opts.Panel.Partition(n)
-	if !p.Present {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("the panel hasn't reported partition %d", n))
-		return panel.Partition{}, false
-	}
-	return p, true
 }
 
 func (s *Server) partition(w http.ResponseWriter, r *http.Request) {
-	if p, ok := s.presentPartition(w, r); ok {
-		writeJSON(w, http.StatusOK, newPartition(p))
+	if n, ok := pathInt(w, r, "n"); ok {
+		p, err := s.view.Partition(n)
+		s.reply(w, p, err)
 	}
 }
 
-// Commands.
+// Commands. Each returns 202 once the IT-100 acknowledges; the panel's
+// response arrives as events.
 
-func validCode(c string) bool {
-	return (len(c) == 4 || len(c) == 6) && strings.Trim(c, "0123456789") == ""
-}
+func ctx(r *http.Request) context.Context { return view.WithCaller(r.Context(), r.RemoteAddr) }
 
 func (s *Server) arm(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.presentPartition(w, r)
-	if !ok {
-		return
-	}
 	var req struct {
 		Mode string `json:"mode"`
 		Code string `json:"code"`
 	}
-	if !decode(w, r, &req) {
-		return
+	if n, ok := pathInt(w, r, "n"); ok && decode(w, r, &req) {
+		s.reply(w, nil, s.view.Arm(ctx(r), n, req.Mode, req.Code))
 	}
-	if req.Code != "" && !validCode(req.Code) {
-		writeError(w, http.StatusBadRequest, "code must be 4 or 6 digits")
-		return
-	}
-	var err error
-	switch req.Mode {
-	case "away", "":
-		if req.Code != "" {
-			err = s.opts.Commands.ArmWithCode(r.Context(), p.Number, req.Code)
-		} else {
-			err = s.opts.Commands.ArmAway(r.Context(), p.Number)
-		}
-	case "stay", "night":
-		if req.Code != "" {
-			writeError(w, http.StatusBadRequest, "a code can only be given with mode away")
-			return
-		}
-		if req.Mode == "stay" {
-			err = s.opts.Commands.ArmStay(r.Context(), p.Number)
-		} else {
-			err = s.opts.Commands.ArmNoEntryDelay(r.Context(), p.Number)
-		}
-	default:
-		writeError(w, http.StatusBadRequest, "mode must be away, stay or night")
-		return
-	}
-	s.audit(r, "arm", zap.Int("partition", p.Number), zap.String("mode", req.Mode), zap.Bool("with_code", req.Code != ""))
-	s.commandResult(w, err)
 }
 
 func (s *Server) disarm(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.presentPartition(w, r)
-	if !ok {
-		return
-	}
 	var req struct {
 		Code string `json:"code"`
 	}
-	if !decode(w, r, &req) {
-		return
+	if n, ok := pathInt(w, r, "n"); ok && decode(w, r, &req) {
+		s.reply(w, nil, s.view.Disarm(ctx(r), n, req.Code))
 	}
-	if !validCode(req.Code) {
-		writeError(w, http.StatusBadRequest, "code must be 4 or 6 digits")
-		return
-	}
-	s.audit(r, "disarm", zap.Int("partition", p.Number))
-	s.commandResult(w, s.opts.Commands.Disarm(r.Context(), p.Number, req.Code))
 }
 
 func (s *Server) output(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.presentPartition(w, r)
+	n, ok := pathInt(w, r, "n")
 	if !ok {
 		return
 	}
-	o, ok := pathInt(w, r, "o", 1, 4)
-	if !ok {
-		return
+	if o, ok := pathInt(w, r, "o"); ok {
+		s.reply(w, nil, s.view.TriggerOutput(ctx(r), n, o))
 	}
-	s.audit(r, "command output", zap.Int("partition", p.Number), zap.Int("output", o))
-	s.commandResult(w, s.opts.Commands.CommandOutput(r.Context(), p.Number, o))
 }
-
-// keypadKeys are the keys a client may press; breaks (^) are sent for it.
-const keypadKeys = "0123456789*#FAPabcde<>="
 
 func (s *Server) keys(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Keys string `json:"keys"`
 		Hold bool   `json:"hold"`
 	}
-	if !decode(w, r, &req) {
-		return
+	if decode(w, r, &req) {
+		s.reply(w, nil, s.view.PressKeys(ctx(r), req.Keys, req.Hold))
 	}
-	switch {
-	case req.Keys == "" || len(req.Keys) > maxKeys:
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("keys must be 1-%d keys", maxKeys))
-		return
-	case strings.Trim(req.Keys, keypadKeys) != "":
-		writeError(w, http.StatusBadRequest, "keys may only contain "+keypadKeys)
-		return
-	case req.Hold && len(req.Keys) != 1:
-		writeError(w, http.StatusBadRequest, "hold presses one key")
-		return
-	}
-	// Keys may be an access code, so they aren't logged.
-	s.audit(r, "keypad", zap.Int("keys", len(req.Keys)), zap.Bool("hold", req.Hold))
-	var err error
-	if req.Hold {
-		err = s.opts.Commands.LongPress(r.Context(), req.Keys[0])
-	} else {
-		err = s.opts.Commands.PressKeys(r.Context(), req.Keys)
-	}
-	s.commandResult(w, err)
 }
 
 func (s *Server) panicAlarm(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Type string `json:"type"`
 	}
-	if !decode(w, r, &req) {
+	if decode(w, r, &req) {
+		s.reply(w, nil, s.view.Panic(ctx(r), req.Type))
+	}
+}
+
+// reply writes v (or 202 Accepted for a nil v), or err as a status code.
+func (s *Server) reply(w http.ResponseWriter, v any, err error) {
+	if err == nil {
+		if v == nil {
+			w.WriteHeader(http.StatusAccepted)
+		} else {
+			writeJSON(w, http.StatusOK, v)
+		}
 		return
 	}
-	var t protocol.PanicType
-	switch req.Type {
-	case "fire":
-		t = protocol.PanicFire
-	case "ambulance":
-		t = protocol.PanicAmbulance
-	case "police":
-		t = protocol.PanicPolice
+	status := http.StatusInternalServerError
+	switch view.KindOf(err) {
+	case view.Invalid:
+		status = http.StatusBadRequest
+	case view.NotFound:
+		status = http.StatusNotFound
+	case view.Unavailable:
+		status = http.StatusServiceUnavailable
+	case view.Timeout:
+		status = http.StatusGatewayTimeout
+	case view.Rejected:
+		status = http.StatusBadGateway
 	default:
-		writeError(w, http.StatusBadRequest, "type must be fire, ambulance or police")
-		return
+		if errors.Is(err, context.Canceled) {
+			return // the client went away
+		}
 	}
-	s.log.Warn("panic alarm requested", zap.String("type", req.Type), zap.String("remote", r.RemoteAddr))
-	s.commandResult(w, s.opts.Commands.Panic(r.Context(), t))
+	writeError(w, status, err.Error())
 }
 
-func (s *Server) audit(r *http.Request, what string, fields ...zap.Field) {
-	s.log.Info("command: "+what, append(fields, zap.String("remote", r.RemoteAddr))...)
-}
+// The event stream: "state" first, then an event per change, named by its
+// type: zone, partition, keypad, troubles, thermostat, link, activity.
 
-// commandResult reports a command's outcome. Success means the IT-100
-// acknowledged it; the panel's response arrives as events.
-func (s *Server) commandResult(w http.ResponseWriter, err error) {
-	switch {
-	case err == nil:
-		w.WriteHeader(http.StatusAccepted)
-	case errors.Is(err, it100.ErrDisconnected), errors.Is(err, it100.ErrStopped):
-		writeError(w, http.StatusServiceUnavailable, "the IT-100 is not connected")
-	case errors.Is(err, it100.ErrAckTimeout):
-		writeError(w, http.StatusGatewayTimeout, "the IT-100 didn't acknowledge the command")
-	case errors.Is(err, it100.ErrCommandError):
-		writeError(w, http.StatusBadGateway, "the IT-100 rejected the command")
-	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "timed out waiting for the IT-100")
-	case errors.Is(err, context.Canceled):
-		// The client went away.
-	default:
-		s.log.Error("command failed", zap.Error(err))
-		writeError(w, http.StatusInternalServerError, err.Error())
+func eventName(v any) string {
+	switch v.(type) {
+	case view.State:
+		return "state"
+	case view.Zone:
+		return "zone"
+	case view.Partition:
+		return "partition"
+	case view.Keypad:
+		return "keypad"
+	case view.Troubles:
+		return "troubles"
+	case view.Thermostat:
+		return "thermostat"
+	case view.Link:
+		return "link"
+	case view.Activity:
+		return "activity"
 	}
+	return ""
 }
-
-// The event stream.
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
-	sub := s.opts.Bus.Subscribe("events "+r.RemoteAddr, sseBuffer)
-	defer sub.Close()
-
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no") // don't let nginx buffer the stream
 	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, "retry: 3000\n\n")
 
-	send := func(event string, v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return err
+	s.view.Watch(r.Context(), "events "+r.RemoteAddr, ssePing, func(u view.Update) error {
+		if u.Value == nil {
+			fmt.Fprint(w, ": ping\n\n")
+		} else {
+			b, err := json.Marshal(u.Value)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName(u.Value), b); err != nil {
+				return err
+			}
 		}
-		_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
-		return err
-	}
-	flush := func() error {
 		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteWait))
 		return rc.Flush()
-	}
-
-	fmt.Fprint(w, "retry: 3000\n\n")
-	if send("state", s.state()) != nil || flush() != nil {
-		return
-	}
-	ping := time.NewTicker(ssePing)
-	defer ping.Stop()
-	var dropped uint64
-	for {
-		var err error
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ping.C:
-			_, err = fmt.Fprint(w, ": ping\n\n")
-		case e, ok := <-sub.C:
-			if !ok {
-				return
-			}
-			if d := sub.Dropped(); d != dropped {
-				// Events were lost: send everything again.
-				dropped = d
-				err = send("state", s.state())
-				break
-			}
-			err = s.sendEvent(send, e)
-		}
-		if err != nil || flush() != nil {
-			return
-		}
-	}
-}
-
-func (s *Server) sendEvent(send func(string, any) error, e eventbus.Event) error {
-	for _, c := range e.Changes {
-		var err error
-		switch c := c.(type) {
-		case panel.ZoneChange:
-			err = send("zone", newZone(c.New))
-		case panel.PartitionChange:
-			if c.New.Present {
-				err = send("partition", newPartition(c.New))
-			}
-		case panel.KeypadChange:
-			err = send("keypad", newKeypad(c.New))
-		case panel.TroublesChange:
-			err = send("troubles", newTroubles(c.New))
-		case panel.ThermostatChange:
-			err = send("thermostat", newThermostat(c.New))
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if e.Link != nil {
-		if err := send("link", newLink(e.Link, e.Time)); err != nil {
-			return err
-		}
-	}
-	if a, ok := newActivity(e); ok {
-		return send("activity", a)
-	}
-	return nil
+	})
 }
 
 // Helpers.

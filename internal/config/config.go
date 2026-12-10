@@ -32,7 +32,10 @@ type Config struct {
 	Panel  Panel  `mapstructure:"panel"`
 	Log    Log    `mapstructure:"log"`
 	Hooks  Hooks  `mapstructure:"hooks"`
-	HTTP   HTTP   `mapstructure:"http"`
+	// HTTP serves the REST API, event stream and web dashboard.
+	HTTP Listener `mapstructure:"http"`
+	// GRPC serves the gRPC API that the dsc command uses.
+	GRPC Listener `mapstructure:"grpc"`
 }
 
 // Serial configures a directly attached IT-100.
@@ -84,14 +87,15 @@ type Names struct {
 	Users      map[int]string `mapstructure:"users"`
 }
 
-// HTTP configures the REST API, event stream and web dashboard.
-type HTTP struct {
+// Listener configures an API server.
+type Listener struct {
 	// Listen is host:port; empty turns the server off. Listening beyond
 	// loopback needs a Token.
 	Listen string `mapstructure:"listen"`
-	// Token is the bearer token clients must present, and the password
-	// for the dashboard. It is a secret: prefer TokenFile or
-	// DSC_HTTP_TOKEN. Empty means no authentication.
+	// Token is the bearer token clients must present (for HTTP, also the
+	// dashboard's password). It is a secret: prefer TokenFile or the
+	// DSC_HTTP_TOKEN / DSC_GRPC_TOKEN variables. Empty means no
+	// authentication.
 	Token     string `mapstructure:"token"`
 	TokenFile string `mapstructure:"token_file"`
 	// CertFile and KeyFile turn on HTTPS.
@@ -99,7 +103,7 @@ type HTTP struct {
 	KeyFile  string `mapstructure:"key_file"`
 }
 
-// MinTokenLength is the shortest HTTP token Validate accepts.
+// MinTokenLength is the shortest API token Validate accepts.
 const MinTokenLength = 16
 
 // Log configures logging.
@@ -169,6 +173,11 @@ var defaults = map[string]any{
 	"http.token_file":                 "",
 	"http.cert_file":                  "",
 	"http.key_file":                   "",
+	"grpc.listen":                     "127.0.0.1:53281",
+	"grpc.token":                      "",
+	"grpc.token_file":                 "",
+	"grpc.cert_file":                  "",
+	"grpc.key_file":                   "",
 }
 
 // Hook defaults, applied per hook.
@@ -180,12 +189,13 @@ const (
 
 // FlagKeys maps command-line flag names to config keys.
 var FlagKeys = map[string]string{
-	"device":     "serial.device",
-	"baud":       "serial.baud",
-	"address":    "tcp.address",
-	"log-level":  "log.level",
-	"log-format": "log.format",
-	"listen":     "http.listen",
+	"device":      "serial.device",
+	"baud":        "serial.baud",
+	"address":     "tcp.address",
+	"log-level":   "log.level",
+	"log-format":  "log.format",
+	"listen":      "http.listen",
+	"grpc-listen": "grpc.listen",
 }
 
 // Load reads the configuration. If path is empty, it looks for dscd.yaml in
@@ -271,12 +281,17 @@ func (c *Config) finish() error {
 		}
 		c.Panel.AccessCodes.Default = strings.TrimSpace(string(b))
 	}
-	if f := c.HTTP.TokenFile; f != "" && c.HTTP.Token == "" {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return fmt.Errorf("reading http.token_file: %w", err)
+	for _, l := range []struct {
+		key string
+		l   *Listener
+	}{{"http", &c.HTTP}, {"grpc", &c.GRPC}} {
+		if f := l.l.TokenFile; f != "" && l.l.Token == "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return fmt.Errorf("reading %s.token_file: %w", l.key, err)
+			}
+			l.l.Token = strings.TrimSpace(string(b))
 		}
-		c.HTTP.Token = strings.TrimSpace(string(b))
 	}
 	for i := range c.Hooks.Exec {
 		if c.Hooks.Exec[i].Timeout == 0 {
@@ -361,28 +376,29 @@ func (c *Config) Validate() error {
 		}
 		w.Filter.validate(&errs, key)
 	}
-	c.HTTP.validate(&errs)
+	c.HTTP.validate(&errs, "http")
+	c.GRPC.validate(&errs, "grpc")
 	return errors.Join(errs...)
 }
 
-func (h HTTP) validate(errs *[]error) {
-	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Errorf(format, args...)) }
-	if h.Token != "" && len(h.Token) < MinTokenLength {
-		bad("http.token must be at least %d characters", MinTokenLength)
+func (l Listener) validate(errs *[]error, key string) {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Errorf(key+"."+format, args...)) }
+	if l.Token != "" && len(l.Token) < MinTokenLength {
+		bad("token must be at least %d characters", MinTokenLength)
 	}
-	if (h.CertFile == "") != (h.KeyFile == "") {
-		bad("set both http.cert_file and http.key_file, or neither")
+	if (l.CertFile == "") != (l.KeyFile == "") {
+		bad("cert_file and key_file: set both or neither")
 	}
-	if h.Listen == "" {
+	if l.Listen == "" {
 		return
 	}
-	host, _, err := net.SplitHostPort(h.Listen)
+	host, _, err := net.SplitHostPort(l.Listen)
 	if err != nil {
-		bad("http.listen: %v", err)
+		bad("listen: %v", err)
 		return
 	}
-	if h.Token == "" && !isLoopback(host) {
-		bad("http.listen: %s is reachable from the network, so http.token is required", h.Listen)
+	if l.Token == "" && !isLoopback(host) {
+		bad("listen: %s is reachable from the network, so %s.token is required", l.Listen, key)
 	}
 }
 
@@ -443,6 +459,9 @@ func (c Config) Redacted() Config {
 	if r.HTTP.Token != "" {
 		r.HTTP.Token = redacted
 	}
+	if r.GRPC.Token != "" {
+		r.GRPC.Token = redacted
+	}
 	r.Hooks.Webhooks = make([]Webhook, len(c.Hooks.Webhooks))
 	for i, w := range c.Hooks.Webhooks {
 		if len(w.Headers) > 0 {
@@ -470,8 +489,13 @@ func (c *Config) RestartNeeded(next *Config) []string {
 	if c.Log.Format != next.Log.Format {
 		out = append(out, "log.format")
 	}
-	if c.HTTP.Listen != next.HTTP.Listen || c.HTTP.CertFile != next.HTTP.CertFile || c.HTTP.KeyFile != next.HTTP.KeyFile {
-		out = append(out, "http.listen/cert_file/key_file")
+	for _, l := range []struct {
+		key        string
+		prev, next Listener
+	}{{"http", c.HTTP, next.HTTP}, {"grpc", c.GRPC, next.GRPC}} {
+		if l.prev.Listen != l.next.Listen || l.prev.CertFile != l.next.CertFile || l.prev.KeyFile != l.next.KeyFile {
+			out = append(out, l.key+".listen/cert_file/key_file")
+		}
 	}
 	if c.Hooks.MaxConcurrent != next.Hooks.MaxConcurrent {
 		out = append(out, "hooks.max_concurrent")

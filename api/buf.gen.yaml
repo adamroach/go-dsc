@@ -1,0 +1,9 @@
+# Generates api/dsc/v1/*.pb.go; run with make generate.
+version: v2
+plugins:
+  - local: [go, tool, -modfile=../tools/go.mod, protoc-gen-go]
+    out: .
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=../tools/go.mod, protoc-gen-go-grpc]
+    out: .
+    opt: paths=source_relative

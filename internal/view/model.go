@@ -1,4 +1,8 @@
-package httpapi
+// Package view presents the panel to dscd's clients (the HTTP and gRPC
+// APIs): a stable model of its state, an activity history, a stream of
+// updates, and validated commands. Both APIs use one Service, so they
+// show the same data and enforce the same rules.
+package view
 
 import (
 	"strconv"
@@ -10,8 +14,7 @@ import (
 	"github.com/adamroach/go-dsc/protocol"
 )
 
-// State is everything the dashboard shows, as GET /api/v1/state and the
-// event stream's "state" event return it.
+// State is everything a client shows.
 type State struct {
 	Time time.Time `json:"time"`
 	Link Link      `json:"link"`
@@ -126,34 +129,36 @@ type Activity struct {
 	Fields map[string]any `json:"fields,omitempty"`
 }
 
-func newState(s panel.State, link Link, now time.Time) State {
+// NewState converts a panel snapshot.
+func NewState(s panel.State, link Link, now time.Time) State {
 	out := State{
 		Time:        now,
 		Link:        link,
 		Zones:       make([]Zone, 0, len(s.Zones)),
 		Partitions:  []Partition{},
-		Keypad:      newKeypad(s.Keypad),
-		Troubles:    newTroubles(s.Troubles),
+		Keypad:      NewKeypad(s.Keypad),
+		Troubles:    NewTroubles(s.Troubles),
 		Thermostats: []Thermostat{},
 		Firmware:    s.FirmwareVersion,
 	}
 	for _, z := range s.Zones {
-		out.Zones = append(out.Zones, newZone(z))
+		out.Zones = append(out.Zones, NewZone(z))
 	}
 	for _, p := range s.Partitions {
 		if p.Present {
-			out.Partitions = append(out.Partitions, newPartition(p))
+			out.Partitions = append(out.Partitions, NewPartition(p))
 		}
 	}
 	for _, t := range s.Thermostats {
 		if t.Seen {
-			out.Thermostats = append(out.Thermostats, newThermostat(t))
+			out.Thermostats = append(out.Thermostats, NewThermostat(t))
 		}
 	}
 	return out
 }
 
-func newZone(z panel.Zone) Zone {
+// NewZone converts a zone.
+func NewZone(z panel.Zone) Zone {
 	return Zone{
 		Number: z.Number, Name: z.Name, Named: z.Named, Seen: z.Seen,
 		Open: z.Open, Alarm: z.Alarm, Tamper: z.Tamper, Fault: z.Fault,
@@ -161,7 +166,8 @@ func newZone(z panel.Zone) Zone {
 	}
 }
 
-func newPartition(p panel.Partition) Partition {
+// NewPartition converts a partition and summarizes its Status.
+func NewPartition(p panel.Partition) Partition {
 	out := Partition{
 		Number: p.Number, Name: p.Name, Named: p.Named,
 		Ready: p.Ready, ReadyToForceArm: p.ReadyToForceArm, Armed: p.Armed,
@@ -191,7 +197,8 @@ func newPartition(p panel.Partition) Partition {
 	return out
 }
 
-func newKeypad(k panel.Keypad) Keypad {
+// NewKeypad converts the virtual keypad.
+func NewKeypad(k panel.Keypad) Keypad {
 	out := Keypad{
 		LCD:    k.LCD,
 		LEDs:   map[string]string{},
@@ -203,7 +210,8 @@ func newKeypad(k panel.Keypad) Keypad {
 	return out
 }
 
-func newTroubles(t panel.Troubles) Troubles {
+// NewTroubles lists the troubles present.
+func NewTroubles(t panel.Troubles) Troubles {
 	out := Troubles{Active: []Trouble{}}
 	add := func(on bool, id, title string) {
 		if on {
@@ -230,16 +238,19 @@ func newTroubles(t panel.Troubles) Troubles {
 	return out
 }
 
-func newThermostat(t panel.Thermostat) Thermostat {
+// NewThermostat converts a thermostat.
+func NewThermostat(t panel.Thermostat) Thermostat {
 	return Thermostat{Number: t.Number, Indoor: t.Indoor, Outdoor: t.Outdoor, CoolPoint: t.CoolPoint, HeatPoint: t.HeatPoint}
 }
 
-func newLink(l *eventbus.Link, t time.Time) Link {
+// NewLink converts a link event that happened at t.
+func NewLink(l *eventbus.Link, t time.Time) Link {
 	return Link{Connected: l.Up, Since: t, Error: l.Error}
 }
 
-// newActivity returns the feed entry for e, or false if e isn't for people.
-func newActivity(e eventbus.Event) (Activity, bool) {
+// NewActivity returns the feed entry for e, or false if e isn't for
+// people.
+func NewActivity(e eventbus.Event) (Activity, bool) {
 	sev := e.Severity()
 	if sev == eventbus.SeverityDebug {
 		return Activity{}, false

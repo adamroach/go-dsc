@@ -14,7 +14,7 @@ import (
 
 	"github.com/adamroach/go-dsc/internal/config"
 	"github.com/adamroach/go-dsc/internal/daemon"
-	"github.com/adamroach/go-dsc/internal/httpapi"
+	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/adamroach/go-dsc/it100/it100test"
 	"github.com/adamroach/go-dsc/protocol"
 )
@@ -44,7 +44,7 @@ func start(t *testing.T, tok string) *env {
 		},
 		Log:   config.Log{Level: "info", Format: "json"},
 		Hooks: config.Hooks{MaxConcurrent: 1},
-		HTTP:  config.HTTP{Token: tok},
+		HTTP:  config.Listener{Token: tok},
 	}
 	sim := it100test.New()
 	d, err := daemon.New(cfg, daemon.Options{Dialer: sim, HTTP: true})
@@ -114,7 +114,7 @@ func (e *env) status(method, path string, body any, want int, hdr ...string) str
 
 func TestState(t *testing.T) {
 	e := start(t, "")
-	var s httpapi.State
+	var s view.State
 	if err := json.Unmarshal([]byte(e.status("GET", "/api/v1/state", nil, 200)), &s); err != nil {
 		t.Fatal(err)
 	}
@@ -215,12 +215,12 @@ func TestEventStream(t *testing.T) {
 	if err := e.sim.OpenZone(3); err != nil {
 		t.Fatal(err)
 	}
-	var z httpapi.Zone
+	var z view.Zone
 	json.Unmarshal([]byte(r.until(t, "zone", `"number":3`)), &z)
 	if !z.Open || z.Name != "Back Door" || z.Changed.IsZero() {
 		t.Errorf("zone event = %+v", z)
 	}
-	var a httpapi.Activity
+	var a view.Activity
 	json.Unmarshal([]byte(r.until(t, "activity", `"zone_open"`)), &a)
 	if a.ZoneName != "Back Door" || a.Severity.String() != "info" || a.Title != "Zone Open" {
 		t.Errorf("activity = %+v", a)
@@ -236,7 +236,7 @@ func TestEventStream(t *testing.T) {
 	r.until(t, "link", `"connected":true`)
 
 	// Activity history skips the status report's restatements.
-	var hist []httpapi.Activity
+	var hist []view.Activity
 	json.Unmarshal([]byte(e.status("GET", "/api/v1/activity", nil, 200)), &hist)
 	var events []string
 	for _, a := range hist {
@@ -381,7 +381,7 @@ func mustConfig(t *testing.T, tok string) *config.Config {
 		TCP:   config.TCP{Address: "unused:0"},
 		Log:   config.Log{Level: "info", Format: "json"},
 		Hooks: config.Hooks{MaxConcurrent: 1},
-		HTTP:  config.HTTP{Token: tok},
+		HTTP:  config.Listener{Token: tok},
 	}
 }
 

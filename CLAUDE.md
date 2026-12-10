@@ -44,7 +44,8 @@ In summary:
 | `internal/daemon/` | internal | Lifecycle: `signal.NotifyContext` + `errgroup`. |
 | `internal/eventbus/` | internal | Bounded fan-out; slow subscribers are dropped, never block the panel. |
 | `internal/hooks/` | internal | Exec hooks (argv only, no shell; JSON on stdin; env vars) and webhooks. |
-| `internal/httpapi/` | internal | REST + SSE on stdlib `ServeMux`; embedded web keypad. |
+| `internal/view/` | internal | The panel as API clients see it: model, activity, watch, validated commands. |
+| `internal/httpapi/` | internal | REST + SSE on stdlib `ServeMux`; embedded web dashboard. |
 | `internal/grpcapi/` | internal | gRPC `PanelService`. |
 | `internal/mqttbridge/` | internal | `eclipse/paho.golang` autopaho; optional Home Assistant discovery. |
 | `cmd/dscd/` | binary | Daemon (Cobra). |
@@ -302,8 +303,43 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
   - Visual checks: headless Firefox through `geckodriver` WebDriver
     (Firefox is a snap and can't read `/tmp`), with the sim behind a TCP
     listener.
-- `cmd/dscd`: `serve` (SIGHUP reloads; `--listen`), `config validate`,
-  `config print` (redacted YAML), `version`.
+- `internal/view`: the one place the APIs' behavior lives.
+  - `Service` owns state, activity history, link tracking and `Watch`
+    (full state, then updates; resent after drops; optional heartbeat).
+  - Commands do validation, the connected check, the 15s bound and audit
+    logging (`WithCaller`). They return `*view.Error` with a `Kind`, which
+    httpapi maps to HTTP statuses and grpcapi to gRPC codes.
+  - Add API behavior here, not in either server.
+- `api/dsc/v1/panel.proto` → generated `*.pb.go` (committed).
+  - `make generate` runs buf; `make proto-check` (part of `check`) runs
+    buf lint (STANDARD) and fails if the generated code is stale.
+  - The tools are buf, protoc-gen-go and protoc-gen-go-grpc, kept in a
+    separate `tools/go.mod` (`go tool -modfile=tools/go.mod ...`) so
+    importers of the libraries don't inherit buf's dependencies.
+  - buf is pinned to v1.74.0: newer versions need a protobuf release
+    candidate. Don't use `clean: true` in `buf.gen.yaml`: with `out: .` it
+    would delete the `.proto`.
+- `internal/grpcapi`: `dsc.v1.PanelService` on `view.Service`, plus the
+  standard health service and reflection (both without auth, so
+  `grpcurl` works).
+  - Health reports `dsc.v1.PanelService` SERVING only while the IT-100 is
+    connected; it follows link updates.
+  - The token is checked in interceptors against `authorization: Bearer`.
+  - Watch streams end with the server's ctx, so GracefulStop doesn't hang.
+  - `grpc.listen` defaults to `127.0.0.1:53281`.
+- `cmd/dsc` is the gRPC client.
+  - Commands: `status`, `zones`, `activity`, `watch`, `arm`, `disarm`,
+    `keys`, `panic`, `output`, `version`; `--json` everywhere.
+  - Settings: `DSC_SERVER`, `DSC_TOKEN`/`--token-file`, `--tls`/`--ca-file`.
+  - Partitions are given by number or name.
+  - Secrets never go on argv: the token comes from env or a file, the
+    disarm code from a no-echo prompt, stdin or `--code-file`.
+  - `arm`/`disarm` open a watch *before* sending, then report the panel's
+    outcome (invalid code, fail to arm). After the goal state they wait
+    400ms to settle, because the panel reports disarmed and then ready.
+  - `panic` needs `--yes`, or typing the type at a terminal prompt.
+- `cmd/dscd`: `serve` (SIGHUP reloads; `--listen`, `--grpc-listen`),
+  `config validate`, `config print` (redacted YAML), `version`.
 - `init/dscd.service`: systemd unit (DynamicUser + dialout).
 - Verified on the panel (2026-12-10): `dscd serve` connects at 115200, the
   status report runs no hooks, and a door open/close runs
