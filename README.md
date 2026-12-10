@@ -1,0 +1,211 @@
+# go-dsc
+
+Go software for DSC PowerSeries alarm panels connected through a DSC
+**IT-100** integration module. There are two parts:
+
+- **Libraries** that other Go programs can import: the IT-100 protocol, a
+  client that keeps the serial link healthy, a model of the panel's state,
+  and a simulated IT-100 for tests.
+- **`dscd`**, a daemon built on them. It offers a web dashboard, a REST and
+  live-event API, a gRPC API with the `dsc` command-line client, an MQTT
+  bridge with Home Assistant discovery, and hooks that run programs or
+  call webhooks when things happen.
+
+```
+          serial / ser2net             ┌── web dashboard, REST + SSE
+IT-100 ─────────────────────── dscd ───┼── gRPC ── dsc (CLI)
+                                       ├── MQTT ── Home Assistant
+                                       └── hooks: programs, webhooks
+```
+
+Requires Go 1.27 or later.
+
+## Quick start without a panel
+
+`it100sim` simulates an IT-100 over TCP, so you can try everything first:
+
+```sh
+make build
+bin/it100sim --label 1="Front Door" --label 3="Back Door" --control 127.0.0.1:53283
+```
+
+In another terminal:
+
+```sh
+bin/dscd serve --address 127.0.0.1:53282 --listen 127.0.0.1:8080
+```
+
+Open <http://127.0.0.1:8080>, then type `open 3` into the simulator
+(`help` lists its commands) and watch the dashboard. The `dsc` client
+works too:
+
+```sh
+bin/dsc status
+bin/dsc arm 1 stay
+echo 1234 | bin/dsc disarm 1     # the simulator's default code
+bin/dsc watch
+```
+
+## Running dscd with a panel
+
+1. Connect the IT-100's serial port, directly or through a USB serial
+   adapter. A network serial bridge such as ser2net also works
+   (`tcp.address`).
+2. Copy `configs/dscd.example.yaml` to `/etc/dscd/dscd.yaml` and edit it.
+   It documents every setting. At least set `serial.device`, preferably a
+   `/dev/serial/by-id/...` path, and name your zones and partitions:
+   the panel's own labels are often factory defaults ("Zone 01").
+3. Check the config and run it:
+
+   ```sh
+   dscd config validate -c /etc/dscd/dscd.yaml
+   dscd serve -c /etc/dscd/dscd.yaml
+   ```
+
+`init/dscd.service` is a systemd unit that runs dscd unprivileged, with
+installation steps in its header. `systemctl reload dscd` (SIGHUP) applies
+names, codes, hooks, tokens and the log level without a restart.
+
+dscd finds the IT-100's current speed and sets it to `serial.baud`. It
+asks for labels and status when it connects, keeps the panel clock in sync
+(`panel.time_sync`), answers the panel's requests for an access code, and
+reconnects if the device goes away.
+
+### Configuration
+
+Settings come from the YAML file, then `DSC_*` environment variables
+(`serial.device` is `DSC_SERIAL_DEVICE`), then command-line flags.
+`dscd config print` shows the result, with secrets redacted.
+
+Access codes, tokens and passwords are secrets. Each can be given in a
+file (`default_file`, `token_file`, `password_file`) or an environment
+variable instead of the config file. dscd never logs them.
+
+### Web dashboard and REST API
+
+`http.listen` (default `127.0.0.1:8080`) serves:
+
+- A dashboard showing partitions with arm and disarm controls, all zones
+  with open and alarm status, troubles, the keypad with its display, and
+  recent activity. It works on phones, can show browser notifications, and
+  needs no internet access.
+- A JSON API under `/api/v1` (state, zones, partitions, keypad, activity,
+  arm, disarm, keys, panic, outputs), and `/api/v1/events`, a Server-Sent
+  Events stream of the state and every change after it. The routes are
+  listed at the top of `internal/httpapi/server.go`.
+
+Set `http.token` to require a token. It is required for any address other
+than loopback, and use TLS (`cert_file`, `key_file`) or a TLS proxy when
+the token crosses a network.
+
+### gRPC and the dsc client
+
+`grpc.listen` (default `127.0.0.1:53281`) serves `dsc.v1.PanelService`
+(`api/dsc/v1/panel.proto`), plus standard health checking and reflection,
+so tools like `grpcurl` work.
+
+`dsc` is its command-line client:
+
+| Command | |
+|---|---|
+| `dsc status` | partitions, open zones and troubles |
+| `dsc zones [--all\|--open]` | zones and their state |
+| `dsc activity [-n N]` | recent events |
+| `dsc watch` | events as they happen |
+| `dsc arm <partition> [away\|stay\|night]` | arm, and report what the panel did |
+| `dsc disarm <partition>` | disarm; the code is read without echo, or from stdin or `--code-file` |
+| `dsc keys <keys> [--hold]` | press keypad keys, e.g. `dsc keys '*4'` |
+| `dsc panic fire\|ambulance\|police` | raise a panic alarm (asks for confirmation) |
+| `dsc output <partition> <1-4>` | activate a command output |
+
+Partitions can be given by number or name. Every command takes `--json`.
+The server and token come from `DSC_SERVER` and `DSC_TOKEN` (or
+`--token-file`); TLS from `--tls` and `--ca-file`.
+
+### MQTT and Home Assistant
+
+Set `mqtt.broker` (e.g. `mqtt://broker.lan:1883`) to publish the panel's
+state as retained topics under `dsc/`: zone and partition states (and
+JSON details), troubles, the keypad, dscd's and the IT-100's availability,
+and each event on `dsc/activity`.
+
+With `mqtt.homeassistant.discovery` (on by default), Home Assistant finds:
+
+- a binary sensor for each named zone (or every zone, with `zones: all`),
+  with a device class set in `zone_classes` or guessed from its name
+- an alarm panel for each partition
+- trouble, IT-100 link and keypad display sensors
+
+Commands over MQTT are off by default, because anyone who can publish to
+the broker could then control the panel. With `mqtt.commands: true` and
+broker ACLs in place, Home Assistant's alarm panels can arm and disarm.
+Home Assistant asks for the code to disarm, and the panel checks it.
+
+### Hooks
+
+dscd can run programs or call webhooks on events, filtered by event,
+zone and partition:
+
+```yaml
+hooks:
+  exec:
+    - events: [zone_alarm, partition_in_alarm]
+      command: [/usr/local/bin/notify-alarm]
+  webhooks:
+    - events: [partition_armed, partition_disarmed]
+      url: https://example.com/hooks/alarm
+```
+
+Programs run directly, without a shell. They get the event as JSON on
+stdin and as `DSC_*` environment variables. Webhooks POST the same JSON and
+retry on failure. The status report dscd receives at every connect doesn't
+fire hooks unless a hook sets `status_reports: true`.
+
+## Using the libraries
+
+| Package | |
+|---|---|
+| `protocol` | The IT-100 protocol: frames, checksums, and a typed struct for every message. No I/O. |
+| `transport` | Connections: `Serial` (with baud control) and `TCP` (e.g. ser2net). |
+| `it100` | A client over any connection: one command at a time with acknowledgement timeouts, reconnection with backoff, baud detection, time sync, access-code answers. |
+| `it100/it100test` | A simulated IT-100 for your tests. |
+| `panel` | The panel's state (zones, partitions, keypad, troubles, labels), updated from messages, reporting each change. |
+| `api/dsc/v1` | Generated gRPC client and server code for dscd's API. |
+
+`protocol`, `it100` and `panel` use only the standard library. They log
+through an optional `*slog.Logger`, and redact access codes when messages
+are printed or logged.
+
+```go
+p := panel.New(panel.WithNames(panel.Names{Zones: map[int]string{3: "Back Door"}}))
+c := it100.New(transport.Serial{Device: "/dev/ttyUSB0"}, it100.WithBaudRate(115200))
+c.OnMessage(func(m protocol.Message) {
+	for _, ch := range p.Apply(m) {
+		if z, ok := ch.(panel.ZoneChange); ok && z.Old.Seen {
+			fmt.Printf("%s open=%v\n", z.New.Name, z.New.Open)
+		}
+	}
+})
+err := c.Run(ctx) // until ctx is done
+```
+
+`protocol`, `it100` and `panel` have runnable examples in their documentation.
+
+## Development
+
+`make help` lists the tasks. The main ones:
+
+- `make`: every check, then build `bin/dscd`, `bin/dsc` and `bin/it100sim`.
+- `make check`: formatting, `go fix`, vet, tidiness, proto lint, and the
+  tests with the race detector. CI should run this.
+- `make generate`: regenerate the protocol messages from
+  `protocol/messages.spec` and the gRPC code from `api/`.
+- `make fuzz FUZZTIME=5m`: fuzz the protocol decoder.
+
+The protocol reference is DSC's *IT-100 Data Interface Module Developer's
+Guide*. `CLAUDE.md` has design notes, the protocol's quirks, and what has
+been verified on a real panel.
+
+## License
+
+BSD 2-Clause; see `LICENSE`.

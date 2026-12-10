@@ -360,6 +360,20 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
   - Tests use an in-process mochi-mqtt broker (test-only dependency).
 - `cmd/dscd`: `serve` (SIGHUP reloads; `--listen`, `--grpc-listen`),
   `config validate`, `config print` (redacted YAML), `version`.
+- `cmd/it100sim`: `it100test.Sim` over TCP (default `127.0.0.1:53282`).
+  - Console on stdin, and with `--control` the same line commands over
+    TCP (answers `ok`, output, or `error: ...`), so scripts can drive it.
+    `console.go` has the command list (`help`).
+  - `--label n=text`, `--code`. Logs what the client sends via
+    `Sim.OnReceive`, through the messages' redacting `String`.
+  - One partition only; it acks key presses but doesn't simulate the
+    keypad menus. The README quick start uses it.
+- `it100test.Sim` forgets a session when its client goes away, so `Send`
+  returns `ErrNotConnected` rather than a closed-pipe error.
+- `README.md` is the user-facing overview; its library example is
+  compile-checked by hand (keep it in sync with the API).
+- Port 8080 is taken on the dev machine by another service; use another
+  `--listen` port for manual runs.
 - `init/dscd.service`: systemd unit (DynamicUser + dialout).
 - Verified on the panel (2026-12-10): `dscd serve` connects at 115200, the
   status report runs no hooks, and a door open/close runs

@@ -47,6 +47,7 @@ type Sim struct {
 	dialErr      error
 	dials        int
 	received     []protocol.Message
+	onReceive    func(protocol.Message)
 	cur          *session
 }
 
@@ -133,7 +134,14 @@ func (ss *session) write(m protocol.Message) error {
 }
 
 func (ss *session) serve() {
-	defer ss.panel.Close()
+	defer func() {
+		ss.panel.Close()
+		ss.sim.mu.Lock()
+		if ss.sim.cur == ss {
+			ss.sim.cur = nil // the client went away
+		}
+		ss.sim.mu.Unlock()
+	}()
 	sc := bufio.NewScanner(ss.panel)
 	for sc.Scan() {
 		ss.sim.mu.Lock()
@@ -160,7 +168,11 @@ func (ss *session) handle(m protocol.Message) error {
 	s := ss.sim
 	s.mu.Lock()
 	s.received = append(s.received, m)
+	f := s.onReceive
 	s.mu.Unlock()
+	if f != nil {
+		f(m)
+	}
 
 	if err := ss.write(protocol.CommandAcknowledge{Command: m.Code()}); err != nil {
 		return err
@@ -387,6 +399,14 @@ func (s *Sim) Received() []protocol.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.received)
+}
+
+// OnReceive sets a function to call with each message the client sends,
+// before the Sim answers it. It must not block or call the Sim.
+func (s *Sim) OnReceive(f func(protocol.Message)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onReceive = f
 }
 
 // ClearReceived forgets the messages Received would return.
