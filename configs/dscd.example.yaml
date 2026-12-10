@@ -68,6 +68,46 @@ grpc:
   # cert_file: /etc/dscd/tls.crt
   # key_file: /etc/dscd/tls.key
 
+mqtt:
+  # The broker: mqtt://host:1883, mqtts://host:8883 (TLS), ws:// or wss://.
+  # Empty (the default) turns the bridge off.
+  broker: ""
+  client_id: dscd
+  # username: dscd
+  # The password is a secret: prefer password_file or DSC_MQTT_PASSWORD.
+  # password_file: /etc/dscd/mqtt-password
+  # ca_file: /etc/dscd/broker-ca.crt
+  # State is retained under this prefix: dsc/status (online/offline),
+  # dsc/link, dsc/zone/<n>/state (open/closed), dsc/partition/<n>/state
+  # (disarmed, arming, pending, triggered, armed_home, armed_away,
+  # armed_night), dsc/troubles, dsc/keypad, with JSON details on
+  # dsc/zone/<n> and dsc/partition/<n>. dsc/activity carries each event.
+  topic_prefix: dsc
+  # Accept commands on dsc/partition/<n>/set (ARM_AWAY, ARM_HOME, ARM_NIGHT,
+  # or {"action": "DISARM", "code": "1234"}) and dsc/keypad/set (keys).
+  # Anyone who can publish there can then control the panel, so turn this
+  # on only with broker authentication and ACLs. Each command's result goes
+  # to dsc/command/result; the panel's answer follows as activity.
+  commands: false
+  homeassistant:
+    # Publish Home Assistant MQTT discovery: a binary sensor per zone, an
+    # alarm panel per partition, and trouble, link and keypad display
+    # sensors. With commands on, the alarm panels can arm and disarm;
+    # Home Assistant asks for the code to disarm and the panel checks it.
+    discovery: true
+    prefix: homeassistant
+    # Identifies this panel in entity IDs; change it to run two dscds.
+    node_id: dscd
+    device_name: Alarm panel
+    # Which zones become entities: named (those with a name in
+    # panel.names.zones or a non-default panel label) or all.
+    zones: named
+    # Device classes by zone; others are guessed from their names (door,
+    # window, motion, smoke, ...) and default to opening.
+    # zone_classes:
+    #   1: door
+    #   7: motion
+
 hooks:
   # How many hooks may run at once; events beyond that wait.
   max_concurrent: 4

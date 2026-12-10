@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,55 @@ type Config struct {
 	HTTP Listener `mapstructure:"http"`
 	// GRPC serves the gRPC API that the dsc command uses.
 	GRPC Listener `mapstructure:"grpc"`
+	// MQTT publishes state to an MQTT broker, optionally with Home
+	// Assistant discovery.
+	MQTT MQTT `mapstructure:"mqtt"`
+}
+
+// MQTT configures the MQTT bridge.
+type MQTT struct {
+	// Broker is the broker's URL: mqtt://host:1883, mqtts://host:8883 (TLS),
+	// ws:// or wss://. Empty turns the bridge off.
+	Broker   string `mapstructure:"broker"`
+	ClientID string `mapstructure:"client_id"`
+	Username string `mapstructure:"username"`
+	// Password is a secret: prefer PasswordFile or DSC_MQTT_PASSWORD.
+	Password     string `mapstructure:"password"`
+	PasswordFile string `mapstructure:"password_file"`
+	// CAFile is a CA certificate to trust for TLS, instead of the system's.
+	CAFile string `mapstructure:"ca_file"`
+	// TopicPrefix starts every topic, e.g. dsc/zone/3.
+	TopicPrefix string `mapstructure:"topic_prefix"`
+	// Commands accepts arm, disarm and keypad commands over MQTT. Anyone
+	// who can publish to <prefix>/.../set can then control the panel, so
+	// turn it on only with broker authentication and ACLs.
+	Commands      bool          `mapstructure:"commands"`
+	HomeAssistant HomeAssistant `mapstructure:"homeassistant"`
+}
+
+// HomeAssistant configures Home Assistant MQTT discovery.
+type HomeAssistant struct {
+	Discovery bool `mapstructure:"discovery"`
+	// Prefix is Home Assistant's discovery prefix.
+	Prefix string `mapstructure:"prefix"`
+	// NodeID identifies this panel in discovery topics and entity IDs.
+	NodeID     string `mapstructure:"node_id"`
+	DeviceName string `mapstructure:"device_name"`
+	// Zones is "named" (zones with a configured name or non-default
+	// label) or "all" (every zone the panel reports).
+	Zones string `mapstructure:"zones"`
+	// ZoneClasses sets zones' Home Assistant device classes (door, window,
+	// motion, smoke, ...). Unset zones are guessed from their names.
+	ZoneClasses map[int]string `mapstructure:"zone_classes"`
+}
+
+// HABinarySensorClasses are the device classes Home Assistant accepts for
+// binary sensors.
+var HABinarySensorClasses = []string{
+	"battery", "battery_charging", "carbon_monoxide", "cold", "connectivity", "door",
+	"garage_door", "gas", "heat", "light", "lock", "moisture", "motion", "moving",
+	"occupancy", "opening", "plug", "power", "presence", "problem", "running", "safety",
+	"smoke", "sound", "tamper", "update", "vibration", "window",
 }
 
 // Serial configures a directly attached IT-100.
@@ -178,6 +229,19 @@ var defaults = map[string]any{
 	"grpc.token_file":                 "",
 	"grpc.cert_file":                  "",
 	"grpc.key_file":                   "",
+	"mqtt.broker":                     "",
+	"mqtt.client_id":                  "dscd",
+	"mqtt.username":                   "",
+	"mqtt.password":                   "",
+	"mqtt.password_file":              "",
+	"mqtt.ca_file":                    "",
+	"mqtt.topic_prefix":               "dsc",
+	"mqtt.commands":                   false,
+	"mqtt.homeassistant.discovery":    true,
+	"mqtt.homeassistant.prefix":       "homeassistant",
+	"mqtt.homeassistant.node_id":      "dscd",
+	"mqtt.homeassistant.device_name":  "Alarm panel",
+	"mqtt.homeassistant.zones":        "named",
 }
 
 // Hook defaults, applied per hook.
@@ -293,6 +357,13 @@ func (c *Config) finish() error {
 			l.l.Token = strings.TrimSpace(string(b))
 		}
 	}
+	if f := c.MQTT.PasswordFile; f != "" && c.MQTT.Password == "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fmt.Errorf("reading mqtt.password_file: %w", err)
+		}
+		c.MQTT.Password = strings.TrimSpace(string(b))
+	}
 	for i := range c.Hooks.Exec {
 		if c.Hooks.Exec[i].Timeout == 0 {
 			c.Hooks.Exec[i].Timeout = DefaultHookTimeout
@@ -378,6 +449,7 @@ func (c *Config) Validate() error {
 	}
 	c.HTTP.validate(&errs, "http")
 	c.GRPC.validate(&errs, "grpc")
+	c.MQTT.validate(&errs)
 	return errors.Join(errs...)
 }
 
@@ -399,6 +471,47 @@ func (l Listener) validate(errs *[]error, key string) {
 	}
 	if l.Token == "" && !isLoopback(host) {
 		bad("listen: %s is reachable from the network, so %s.token is required", l.Listen, key)
+	}
+}
+
+func (m MQTT) validate(errs *[]error) {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Errorf("mqtt."+format, args...)) }
+	if m.Broker == "" {
+		return
+	}
+	u, err := url.Parse(m.Broker)
+	switch {
+	case err != nil:
+		bad("broker: %v", err)
+	case !slices.Contains([]string{"mqtt", "tcp", "mqtts", "ssl", "tls", "ws", "wss"}, u.Scheme):
+		bad("broker: scheme %q is not mqtt, mqtts, ws or wss", u.Scheme)
+	case u.Host == "":
+		bad("broker: no host in %q", m.Broker)
+	}
+	if m.ClientID == "" {
+		bad("client_id is empty")
+	}
+	if m.TopicPrefix == "" || strings.ContainsAny(m.TopicPrefix, "+#") ||
+		strings.HasPrefix(m.TopicPrefix, "/") || strings.HasSuffix(m.TopicPrefix, "/") {
+		bad("topic_prefix %q must be non-empty, without +, # or a leading or trailing /", m.TopicPrefix)
+	}
+	ha := m.HomeAssistant
+	if ha.Discovery {
+		if ha.Prefix == "" || strings.ContainsAny(ha.Prefix, "+#") {
+			bad("homeassistant.prefix %q is not a valid topic prefix", ha.Prefix)
+		}
+		if ha.NodeID == "" || strings.Trim(ha.NodeID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+			bad("homeassistant.node_id %q may only contain letters, digits, _ and -", ha.NodeID)
+		}
+	}
+	if ha.Zones != "named" && ha.Zones != "all" {
+		bad("homeassistant.zones: %q is not named or all", ha.Zones)
+	}
+	for z, class := range ha.ZoneClasses {
+		checkRange(errs, "mqtt.homeassistant.zone_classes", z, 64)
+		if !slices.Contains(HABinarySensorClasses, class) {
+			bad("homeassistant.zone_classes.%d: %q is not a Home Assistant binary sensor class", z, class)
+		}
 	}
 }
 
@@ -462,6 +575,9 @@ func (c Config) Redacted() Config {
 	if r.GRPC.Token != "" {
 		r.GRPC.Token = redacted
 	}
+	if r.MQTT.Password != "" {
+		r.MQTT.Password = redacted
+	}
 	r.Hooks.Webhooks = make([]Webhook, len(c.Hooks.Webhooks))
 	for i, w := range c.Hooks.Webhooks {
 		if len(w.Headers) > 0 {
@@ -496,6 +612,9 @@ func (c *Config) RestartNeeded(next *Config) []string {
 		if l.prev.Listen != l.next.Listen || l.prev.CertFile != l.next.CertFile || l.prev.KeyFile != l.next.KeyFile {
 			out = append(out, l.key+".listen/cert_file/key_file")
 		}
+	}
+	if !reflect.DeepEqual(c.MQTT, next.MQTT) {
+		out = append(out, "mqtt")
 	}
 	if c.Hooks.MaxConcurrent != next.Hooks.MaxConcurrent {
 		out = append(out, "hooks.max_concurrent")

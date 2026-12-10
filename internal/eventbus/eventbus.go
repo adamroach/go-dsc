@@ -20,7 +20,8 @@ import (
 // state changes it caused), or the IT-100 link going up or down.
 type Event struct {
 	Time time.Time
-	// Message is the IT-100 message, or nil for a link event.
+	// Message is the IT-100 message, or nil for a link event or a change
+	// with no message (zones renamed by a configuration reload).
 	Message protocol.Message
 	// Changes are the state changes Message caused.
 	Changes []panel.Change

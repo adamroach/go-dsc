@@ -338,6 +338,26 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
     outcome (invalid code, fail to arm). After the goal state they wait
     400ms to settle, because the panel reports disarmed and then ready.
   - `panic` needs `--yes`, or typing the type at a terminal prompt.
+- `internal/mqttbridge`: autopaho (MQTT 5) on `view.Watch`. Topics are
+  documented at the top of `topics.go` and in the example config.
+  - One loop owns the published state: it computes every retained topic
+    from the state, publishes only what changed, clears topics that went
+    away, and republishes everything on reconnect (a broker may have lost
+    its retained messages) and when Home Assistant sends `online` to
+    `homeassistant/status`.
+  - Will message: `dsc/status` = `offline`. Entities need both
+    `dsc/status` online and `dsc/link` connected to be available.
+  - Discovery configs are published before state. Zones exposed: `named`
+    (default) or `all`. Device classes come from `zone_classes`, else are
+    guessed from the name (life-safety words first), else `opening`.
+  - Discovery configs left by an earlier run (this `node_id` only) are
+    cleared `StaleDelay` (15s) after they are seen, once the IT-100 is
+    connected, so a not-yet-reported zone isn't deleted and re-added.
+  - Commands are off by default. `command/result` `ok` means the IT-100
+    acknowledged the command; the panel's answer arrives as activity.
+  - Config reload renames reach MQTT (and SSE/gRPC): `Reload` publishes
+    a message-less event carrying the rename changes.
+  - Tests use an in-process mochi-mqtt broker (test-only dependency).
 - `cmd/dscd`: `serve` (SIGHUP reloads; `--listen`, `--grpc-listen`),
   `config validate`, `config print` (redacted YAML), `version`.
 - `init/dscd.service`: systemd unit (DynamicUser + dialout).

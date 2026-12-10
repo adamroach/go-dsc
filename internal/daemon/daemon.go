@@ -17,6 +17,7 @@ import (
 	"github.com/adamroach/go-dsc/internal/hooks"
 	"github.com/adamroach/go-dsc/internal/httpapi"
 	"github.com/adamroach/go-dsc/internal/logging"
+	"github.com/adamroach/go-dsc/internal/mqttbridge"
 	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/adamroach/go-dsc/it100"
 	"github.com/adamroach/go-dsc/panel"
@@ -49,8 +50,9 @@ type Daemon struct {
 	bus    *eventbus.Bus
 	hooks  *hooks.Runner
 	view   *view.Service
-	http   *httpapi.Server // nil when http.listen is empty
-	grpc   *grpcapi.Server // nil when grpc.listen is empty
+	http   *httpapi.Server    // nil when http.listen is empty
+	grpc   *grpcapi.Server    // nil when grpc.listen is empty
+	mqtt   *mqttbridge.Bridge // nil when mqtt.broker is empty
 }
 
 // New builds a daemon from cfg. Call Run to start it.
@@ -98,6 +100,13 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 			CertFile: cfg.GRPC.CertFile, KeyFile: cfg.GRPC.KeyFile,
 		})
 	}
+	if cfg.MQTT.Broker != "" {
+		var err error
+		d.mqtt, err = mqttbridge.New(mqttbridge.Options{View: d.view, Config: cfg.MQTT, Log: d.log.Named("mqtt")})
+		if err != nil {
+			return nil, err
+		}
+	}
 	return d, nil
 }
 
@@ -143,6 +152,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.grpc != nil {
 		g.Go(func() error { return d.grpc.Run(ctx) })
 	}
+	if d.mqtt != nil {
+		g.Go(func() error { return d.mqtt.Run(ctx) })
+	}
 	err := g.Wait()
 	d.bus.Close()
 	d.log.Info("stopped")
@@ -157,6 +169,10 @@ func (d *Daemon) Reload(next *config.Config) {
 		d.level.SetLevel(lvl)
 	}
 	changes := d.panel.SetNames(names(next))
+	if len(changes) > 0 {
+		// Renames reach clients as state changes with no message.
+		d.bus.Publish(eventbus.Event{Time: time.Now(), Changes: changes})
+	}
 	d.hooks.SetConfig(next.Hooks)
 	if d.http != nil {
 		d.http.SetToken(next.HTTP.Token)

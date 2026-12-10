@@ -221,3 +221,42 @@ func TestHTTP(t *testing.T) {
 		t.Errorf("RestartNeeded = %v", got)
 	}
 }
+
+func TestMQTT(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want string // "" for valid
+	}{
+		{`mqtt: {broker: ""}`, ""},
+		{`mqtt: {broker: "mqtt://localhost:1883"}`, ""},
+		{`mqtt: {broker: "mqtts://broker.lan:8883", homeassistant: {zones: all, zone_classes: {3: door}}}`, ""},
+		{`mqtt: {broker: "http://x"}`, "mqtt.broker: scheme"},
+		{`mqtt: {broker: "mqtt://"}`, "no host"},
+		{`mqtt: {broker: "mqtt://x:1", topic_prefix: "dsc/#"}`, "topic_prefix"},
+		{`mqtt: {broker: "mqtt://x:1", topic_prefix: "/dsc"}`, "topic_prefix"},
+		{`mqtt: {broker: "mqtt://x:1", homeassistant: {node_id: "my panel"}}`, "node_id"},
+		{`mqtt: {broker: "mqtt://x:1", homeassistant: {zones: some}}`, "homeassistant.zones"},
+		{`mqtt: {broker: "mqtt://x:1", homeassistant: {zone_classes: {3: doorway}}}`, "zone_classes.3"},
+		{`mqtt: {broker: "mqtt://x:1", homeassistant: {zone_classes: {70: door}}}`, "zone_classes: 70"},
+	} {
+		_, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\n"+tc.yaml+"\n"), nil)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.yaml, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: error %v, want %q", tc.yaml, err, tc.want)
+		}
+	}
+
+	pw := write(t, "pw", "s3cret\n")
+	c, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\nmqtt: {broker: mqtt://b:1883, password_file: "+pw+"}\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MQTT.Password != "s3cret" || c.MQTT.TopicPrefix != "dsc" || !c.MQTT.HomeAssistant.Discovery || c.MQTT.Commands {
+		t.Errorf("mqtt = %+v", c.MQTT)
+	}
+	if c.Redacted().MQTT.Password != "<redacted>" {
+		t.Error("password not redacted")
+	}
+}

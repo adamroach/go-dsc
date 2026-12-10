@@ -140,7 +140,16 @@ func TestEndToEnd(t *testing.T) {
 	next := testConfig(t, out)
 	next.Panel.Names.Zones[3] = "Kitchen Door"
 	next.Log.Level = "warn"
+	renamed := d.Bus().Subscribe("renames", 64)
 	d.Reload(next)
+	select {
+	case e := <-renamed.C:
+		if len(e.Changes) != 1 || e.Message != nil {
+			t.Errorf("rename event = %+v", e)
+		}
+	case <-time.After(time.Second):
+		t.Error("reload published no rename")
+	}
 	if z, _ := d.Panel().Zone(3); z.Name != "Kitchen Door" {
 		t.Errorf("zone 3 after reload = %q", z.Name)
 	}
