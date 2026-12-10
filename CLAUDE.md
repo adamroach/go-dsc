@@ -1,0 +1,169 @@
+# go-dsc
+
+A modern Go interface to the DSC IT-100 serial integration module for DSC
+PowerSeries alarm panels.
+
+- Module: `github.com/adamroach/go-dsc`
+- Go: `go 1.27.0` minimum, toolchain pinned to `go1.27.5` in `go.mod`. The
+  system Go at `/usr/local/go` is older (1.24.2); `GOTOOLCHAIN=auto` makes the
+  `go` command switch to 1.27.5 automatically inside this module.
+
+## Goals
+
+- Provide **reusable components** that other projects can import, not only a
+  daemon. Public API design matters: keep exported surfaces small, documented,
+  and free of application-specific assumptions (config files, logging setup,
+  process management).
+
+## Repository layout
+
+- Top-level directories: public, general-purpose library packages meant for
+  import by other projects, one package per directory (e.g.
+  `github.com/adamroach/go-dsc/it100`). There is no Go package at the repo
+  root and no `pkg/` directory.
+- `cmd/<name>/`: binaries (`package main`). Keep these thin: wire library
+  packages together, handle flags/config/signals.
+- `internal/`: packages shared by this repo's binaries that are not part of
+  the public API.
+
+## Architecture
+
+The full approved plan is in
+`~/.claude/plans/replicated-imagining-lollipop-of-9d481e50-a809-4007-904d-f6c0ecfc2e04.md`.
+In summary:
+
+| Path | Visibility | Role |
+|---|---|---|
+| `protocol/` | public | Pure codec: framing, checksum, one typed struct per message. No I/O. |
+| `transport/` | public | `Dialer` interface; serial (`go.bug.st/serial`) and TCP dialers. |
+| `it100/` | public | Client over any `io.ReadWriteCloser`: one-at-a-time command queue with ACK timeout, reconnect with backoff, events. |
+| `it100/it100test/` | public | In-memory simulated IT-100 for tests, ours and other projects'. |
+| `panel/` | public | Panel state model (zones, partitions, keypad, labels, troubles); `Apply(msg) []Change`. |
+| `api/dsc/v1/` | public | gRPC `.proto` and generated Go code. |
+| `internal/config/` | internal | Viper: YAML file + `DSC_*` env vars + Cobra flags → typed `Config` struct. |
+| `internal/daemon/` | internal | Lifecycle: `signal.NotifyContext` + `errgroup`. |
+| `internal/eventbus/` | internal | Bounded fan-out; slow subscribers are dropped, never block the panel. |
+| `internal/hooks/` | internal | Exec hooks (argv only, no shell; JSON on stdin; env vars) and webhooks. |
+| `internal/httpapi/` | internal | REST + SSE on stdlib `ServeMux`; embedded web keypad. |
+| `internal/grpcapi/` | internal | gRPC `PanelService`. |
+| `internal/mqttbridge/` | internal | `eclipse/paho.golang` autopaho; optional Home Assistant discovery. |
+| `cmd/dscd/` | binary | Daemon (Cobra). |
+| `cmd/dsc/` | binary | CLI client over gRPC (Cobra). |
+| `cmd/it100sim/` | binary | Simulator over TCP for development without hardware. |
+
+Rules:
+- Dependencies only point down: `protocol` ← `it100` ← `panel` ← `internal` ←
+  `cmd`. `protocol`, `it100` and `panel` use the standard library only.
+  Third-party dependencies belong in `transport`, `api`, `internal` and `cmd`.
+- Only `internal/config` touches Viper. Everything else receives typed config
+  structs or functional options.
+- Logging: **zap** (`go.uber.org/zap`) in `cmd/` and `internal/`; **slog** in
+  public libraries.
+  - Public libraries never log globally and never import zap. They take a
+    `*slog.Logger` option (default: discard).
+  - The daemon builds one `*zap.Logger` from config and hands libraries
+    `slog.New(zapslog.NewHandler(logger.Core()))`
+    (`go.uber.org/zap/exp/zapslog`), so all output goes through zap.
+  - When daemon code logs a `protocol.Message` with zap directly, never use
+    `zap.Any`: it reflects over the struct and would print access codes. Use
+    `zap.Stringer` or a helper in `internal/` built on the message's redacting
+    `String`/`LogValue`.
+- Access codes are secrets. Message `String()`/`LogValue()` redact them, and
+  config allows `*_file` and env-var sources.
+- Don't copy `../dsc-alarm/dscd/scripts/`: they contain live IFTTT keys, email
+  addresses and phone numbers.
+
+Build order: protocol → transport/it100/it100test → panel → config + `dscd
+serve` + hooks → HTTP/SSE + keypad → gRPC + `dsc` → MQTT → `it100sim`.
+
+## Reference: the legacy implementation (`../dsc-alarm`)
+
+An old (2009–2014), unfinished C++/Perl implementation, kept in a Subversion
+checkout. We are using it as a reference, not porting it line by line.
+BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
+
+- `dscd/`: the C++ daemon (`dscd`).
+  - `It100.{h,cpp}`: serial link to the IT-100; command/LED/baud enums;
+    framing and checksum.
+  - `Command.{h,cpp}`: one class per IT-100 command/event (~5,500 lines, the bulk
+    of the protocol knowledge).
+  - `CommandProcessor.{h,cpp}`: local TCP socket (default port 53280) for
+    command-line tools and the virtual keypad; serves alarm status.
+  - `Config.{h,cpp}`, `dscd.conf.dist`: INI-style config: `[main]` (device,
+    baud, sync_time, port, shell), names for zones (up to 64), partitions (up
+    to 8), users (42), wireless keys and keypads; per-partition access codes;
+    syslog settings; external scripts run on events.
+  - `scripts/`: Perl event-handler examples (zone checks, motion lights, IFTTT,
+    growl).
+- `web-keypad/`: CGI virtual keypad with PK5500 keypad images.
+- `TODO.txt`: known problems with the old code that are worth avoiding here:
+  - sync the baud rate and drain the serial buffer on startup
+  - access-code handling when the panel asks for one
+  - periodic time sync with the panel
+  - reload config on SIGHUP
+  - 100% CPU spin when the serial device disappears (e.g. USB unplugged):
+    handle device loss and reconnect cleanly
+  - commands 826 and 828 were broken in the old `It100` class
+- `notes.txt`: home-automation ideas (HVAC rules driven by zone and arm state).
+  These are application ideas, not library scope.
+
+## IT-100 protocol notes
+
+- ASCII frames: 3-digit decimal command code + data + 2 hex-digit checksum +
+  `\r\n`. The checksum is the sum of the bytes of command + data, truncated to
+  8 bits and written as uppercase hex.
+- Supported baud rates: 9600, 19200, 38400, 57600, 115200 (enum values 0–4 for
+  command 080, `BAUD_RATE_CHANGE`).
+- Command codes below 500 are application → IT-100; 500 and above are
+  IT-100 → application (e.g. 500 ack, 501 command error, 502 system error).
+  `It100.h` and `Command.h` have the full lists.
+- With time stamps on (055), the IT-100 prefixes lines with `hh:mm:ss `;
+  `protocol.Decode` skips it.
+- 826 and 828 are the wireless-key and handheld-keypad low-battery
+  *restores*. The old enum called them `RESTORE`/`RESTORED`, which caused the
+  bug in the old TODO.
+- Unverified on hardware (check when testing against a real panel):
+  - `CodeSend` (200): we send the access code only, as the old Command.cpp
+    comment documents. The old `It100::codeSend` prepended the partition,
+    which may be why old TODO #4 says access codes were broken.
+  - `RingDetected` (560): we expect no data. The old comment claimed 10
+    bytes, which looks like a copy-paste.
+  - Temperatures (561/562): we parse them as signed 3-character values like
+    `-05`.
+
+## The `protocol` package
+
+- `protocol/messages.spec` is the single source of truth: one line per
+  message with code, Go name, title, doc and field layout (format documented
+  at the top of the file). `make generate` runs `internal/cmd/protocolgen`
+  (logic in `internal/protocolgen`) to write `protocol/messages_gen.go`. Never
+  edit the generated file. `TestGeneratedCodeIsCurrent` fails if it is stale.
+- Hand-written parts: `frame.go` (Encode/Decode, checksum, errors, `Raw`),
+  `fields.go` (field reader/writer used by generated code), `types.go`
+  (`Code`, enums, `PanelTime`).
+- Messages are comparable value structs, so tests can use `==`. An unknown
+  code decodes to `Raw`. Malformed data returns `*DecodeError`, which wraps
+  `ErrMalformed`.
+- Fields marked `!` in the spec (access codes) are redacted by the generated
+  `String` and `LogValue`. `TestSecretsRedacted` guards this.
+- `FuzzDecode` checks decode → encode → decode round trips; run it with
+  `make fuzz FUZZTIME=5m`.
+
+## Conventions
+
+- Use the `Makefile` for routine tasks rather than ad-hoc `go` commands, and
+  add new recurring tasks to it as targets (with a `## description` so they
+  appear in `make help`).
+  - `make` / `make all`: every check, then build.
+  - `make check`: `fmt-check`, `fix-check`, `vet`, `tidy-check`, `test`. Run
+    this before calling work done; it's what CI should run.
+  - `make fmt`: `gofmt -s -w`. `make fix`: apply `go fix` modernizers
+    (e.g. `for range n`, `min`/`max`, `any`, `errors.AsType`). Run both after
+    writing code, so `check` passes.
+  - `make build`: builds every `cmd/*` directory into `bin/` (gitignored).
+  - `make run CMD=<name> ARGS="..."`: `go run ./cmd/<name>`.
+  - `make test` uses `-race`; `make cover` writes `coverage.out`.
+  - `make generate`: `go generate ./...`. `make fuzz FUZZTIME=...`: fuzz the
+    protocol decoder.
+- Write modern Go for the 1.27 language version: the `go fix` modernizers
+  enforce this, so prefer the idioms they produce from the start.
