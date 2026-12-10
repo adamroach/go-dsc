@@ -122,6 +122,26 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - 826 and 828 are the wireless-key and handheld-keypad low-battery
   *restores*. The old enum called them `RESTORE`/`RESTORED`, which caused the
   bug in the old TODO.
+- Observed on the real panel (2026-12-10, read-only session; IT-100 firmware
+  `010102` on `/dev/ttyUSB0`, already at 115200):
+  - All 199 frames decoded with valid checksums, and there were no warnings.
+  - A status request returns: `908` software version, an **undocumented `897`
+    with no data** (decodes as `Raw`), partition ready/not-ready for
+    partitions **1 and 2**, trouble LED per partition, nine `903` LED
+    states, then `610`/`609` for **all 64 zones**.
+  - Label numbers: 1–64 zones, 65 "Fire Zone", 66/67 system messages
+    (fail to arm, alarm while armed), 101–108 partitions (101 is "System"),
+    120–151 command outputs (4 per partition). Text is 32 characters,
+    space-padded.
+  - **The panel's labels are factory defaults** ("Zone    01", ...). Real
+    names come from config overrides, so the name-override feature is
+    essential, not optional.
+  - The LCD arrives as a single `901` at line 0, column 0, with 32
+    characters covering both lines.
+  - A door open produced `651` not-ready + `609` zone open, then `610` +
+    `903` ready LED + `650` ready.
+  - Keypad trouble LED was on for both partitions while status listed no
+    trouble events (800-series).
 - Unverified on hardware (check when testing against a real panel):
   - `CodeSend` (200): we send the access code only, as the old Command.cpp
     comment documents. The old `It100::codeSend` prepended the partition,
