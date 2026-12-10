@@ -117,39 +117,58 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - Command codes below 500 are application → IT-100; 500 and above are
   IT-100 → application (e.g. 500 ack, 501 command error, 502 system error).
   `It100.h` and `Command.h` have the full lists.
-- With time stamps on (055), the IT-100 prefixes lines with `hh:mm:ss `;
-  `protocol.Decode` skips it.
-- 826 and 828 are the wireless-key and handheld-keypad low-battery
-  *restores*. The old enum called them `RESTORE`/`RESTORED`, which caused the
-  bug in the old TODO.
-- Observed on the real panel (2026-12-10, read-only session; IT-100 firmware
-  `010102` on `/dev/ttyUSB0`, already at 115200):
-  - All 199 frames decoded with valid checksums, and there were no warnings.
-  - A status request returns: `908` software version, an **undocumented `897`
-    with no data** (decodes as `Raw`), partition ready/not-ready for
-    partitions **1 and 2**, trouble LED per partition, nine `903` LED
-    states, then `610`/`609` for **all 64 zones**.
-  - Label numbers: 1–64 zones, 65 "Fire Zone", 66/67 system messages
-    (fail to arm, alarm while armed), 101–108 partitions (101 is "System"),
-    120–151 command outputs (4 per partition). Text is 32 characters,
-    space-padded.
-  - **The panel's labels are factory defaults** ("Zone    01", ...). Real
-    names come from config overrides, so the name-override feature is
-    essential, not optional.
-  - The LCD arrives as a single `901` at line 0, column 0, with 32
-    characters covering both lines.
-  - A door open produced `651` not-ready + `609` zone open, then `610` +
-    `903` ready LED + `650` ready.
-  - Keypad trouble LED was on for both partitions while status listed no
-    trouble events (800-series).
-- Unverified on hardware (check when testing against a real panel):
-  - `CodeSend` (200): we send the access code only, as the old Command.cpp
-    comment documents. The old `It100::codeSend` prepended the partition,
-    which may be why old TODO #4 says access codes were broken.
-  - `RingDetected` (560): we expect no data. The old comment claimed 10
-    bytes, which looks like a copy-paste.
-  - Temperatures (561/562): we parse them as signed 3-character values like
-    `-05`.
+- **Reference:** `docs/it-100-user-manual-en.pdf`, the DSC IT-100 Data
+  Interface Module Developer's Guide (29007363R003, 2010). It is the
+  authority for codes and layouts; extract it with
+  `pdftotext -layout docs/it-100-user-manual-en.pdf -`. Its appendix C worked
+  examples are golden frames in `protocol/frame_test.go`. Known errata:
+  - It prints `0961h=015EB`, but that checksum is for an uppercase `H`.
+  - It lists Partition Ready as 626; the code is 650.
+  - It describes the time-stamp prefix as "8-digit (hhmmMMDDYY)". The real
+    panel sends `hh:mm:ss ` (verified 2026-12-10), which `protocol.Decode`
+    skips.
+- Facts from the manual that the old code got wrong or didn't know:
+  - 826/828 are the wireless-key and handheld-keypad low-battery
+    *restores*. The old enum called them `RESTORE`/`RESTORED`, which caused
+    the bug in the old TODO.
+  - 896/897 are Keybus Fault / Restore. Every status reply includes one.
+  - Code Send (200) carries **partition + code**, e.g. `200112348D`. The old
+    `It100::codeSend` was right.
+  - Arm/disarm with code (033/040) need **6 digits**; pad 4-digit codes with
+    `00`. `it100.Client` does this.
+  - Each Key Pressed (070) must be followed by a break key `070^`. A long
+    press holds for 1.5s before the break. `Client.PressKeys`/`LongPress` do
+    this.
+  - Temperatures (561/562/563 and 096) are 3 decimal digits of a byte whose
+    top bit is the sign, range -127..127 (spec field kind `temp`). This is
+    sign-and-magnitude per the manual's range; **unverified, as there are no
+    thermostats on our panel**.
+  - Ring Detected (560) carries a 10-digit `hhmmMMDDYY` time.
+  - The IT-100 doesn't buffer events while the application is down; after
+    reconnecting, only a status request recovers state.
+  - Factory baud reset: disconnect Keybus, jumper DB9 pins 2-3, reconnect,
+    wait for the LED to flash, then remove the jumper → 9600.
+  - The status reply does **not** list Partition Armed (652). How an armed
+    partition reports after reconnecting is **unverified** (it needs arming).
+- Observed on our panel (2026-12-10; IT-100 firmware `010102` on
+  `/dev/ttyUSB0`, already at 115200; the legacy daemon is offline so we can
+  use the board):
+  - All frames decoded with valid checksums and no warnings.
+  - Status reply order: `908`, `897`, partition ready/not-ready for
+    partitions **1 and 2**, trouble LED per partition, nine `903` LED states,
+    `609`/`610` for **all 64 zones**.
+  - Labels 1–67, 101–108 and 120–151 (107 in all), 32 characters,
+    space-padded. Broadcasting them takes about 11s, and acknowledgements of
+    other commands are interleaved with them.
+  - **The panel's labels are factory defaults** ("Zone    01", "System",
+    "Partition 2"), so real names must come from config.
+  - The LCD arrives as one `901` at line 0, column 0, with all 32 characters.
+  - A door open produced `651` not-ready + `609`, then `610` + `903` ready
+    LED + `650` ready.
+  - The keypad trouble LED is on for both partitions, though no trouble
+    events (800s) were reported.
+  - `panel/testdata/it100-capture.txt` is a real capture (status, labels,
+    time-stamped frames) replayed by `TestReplayCapture`.
 
 ## The `protocol` package
 
@@ -194,6 +213,25 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - `it100test.Sim` is a fake panel on `net.Pipe` with a simulated baud rate
   (mismatched traffic is garbled). Client tests run in `testing/synctest`
   bubbles, so timeouts and backoff run on a fake clock with no real sleeps.
+
+## The `panel` package
+
+- `Panel.Apply(msg) []Change` updates state and returns diffs: `ZoneChange`,
+  `PartitionChange`, `KeypadChange`, `TroublesChange`, `ThermostatChange`,
+  each with `Old` and `New`. It computes changes by comparing name-resolved
+  views before and after, so renames (`SetNames`, new labels) produce changes
+  too. Non-state messages (InvalidAccessCode, key alarms, ...) produce none;
+  daemon hooks act on protocol messages directly.
+- Names: config override → panel label (whitespace collapsed) unless it is a
+  factory default → "Zone N"/"Partition N"/"User N". `Named` says whether a
+  real name exists, e.g. to decide which zones to expose to Home Assistant.
+- The first report of a zone or partition sets `Seen`/`Present` but not
+  `Changed`; `Changed` is set only by later changes in `Open`/`Armed`. A zone
+  change with `Old.Seen` true is a real event; one with `Old.Seen` false is
+  the initial status report.
+- `PartitionReady` implies disarmed (ready = can be armed now).
+- `Zone`, `Partition`, `Keypad`, `Thermostat` are comparable; `Troubles`
+  holds slices and has an `equal` method.
 
 ## Conventions
 
