@@ -47,6 +47,18 @@ log:
   level: info   # debug, info, warn, error
   format: json  # json or console
 
+http:
+  # REST API, live event stream and web dashboard. Empty turns it off.
+  # Anything other than a loopback address needs a token.
+  listen: 127.0.0.1:8080
+  # The bearer token for API clients and the dashboard's password: at least
+  # 16 characters, e.g. from `openssl rand -base64 24`. It is a secret, so
+  # prefer token_file or the DSC_HTTP_TOKEN environment variable.
+  # token_file: /etc/dscd/http-token
+  # HTTPS; use it whenever listening beyond loopback without a TLS proxy.
+  # cert_file: /etc/dscd/tls.crt
+  # key_file: /etc/dscd/tls.key
+
 hooks:
   # How many hooks may run at once; events beyond that wait.
   max_concurrent: 4

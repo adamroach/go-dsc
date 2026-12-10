@@ -267,8 +267,43 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
   - `Reload` applies names, codes, hooks and log level.
   - Log levels: alarms, troubles and errors are warn; LED/LCD/ack/labels are
     debug; status-report restatements are debug.
-- `cmd/dscd`: `serve` (SIGHUP reloads), `config validate`, `config print`
-  (redacted YAML), `version`.
+- `internal/eventbus` also classifies severity (debug/info/trouble/alarm),
+  shared by the daemon's log levels and the dashboard's activity feed.
+- `internal/httpapi`: REST + SSE + embedded dashboard (`web/`, vanilla
+  HTML/CSS/JS, no build step). Routes are listed in the package doc.
+  - JSON is its own snake_case model (`model.go`), not `panel` structs.
+  - `GET /api/v1/events` sends `state` first, then `zone`, `partition`,
+    `keypad`, `troubles`, `thermostat`, `link` and `activity`. If the
+    subscriber dropped events, it resends `state`.
+  - Auth: with `http.token`, `/api/v1` needs a Bearer token or the session
+    cookie set by `POST /api/v1/login`. The cookie holds an HMAC of the
+    token, is HttpOnly and SameSite=Strict, and changing the token ends
+    sessions. Failed logins are rate limited globally (10/min).
+  - Hardening: `http.CrossOriginProtection` guards writes, and POSTs must
+    be JSON. A strict CSP means no inline script or style. Config refuses
+    a non-loopback listen without a token.
+  - Commands fail at once with 503 when the IT-100 is down, because
+    `it100.Client.Send` waits for a reconnect, and are bounded at 15s.
+    202 means the IT-100 acknowledged the command; the outcome (e.g.
+    Invalid Access Code) arrives as events.
+  - Disarming always needs a code from the user. The configured access
+    codes only answer the panel's Code Required.
+  - Dashboard features:
+    - Partition cards with Stay/Away/Night and a Disarm pinpad.
+    - A zone grid with All/Open/Attention filters. Unnamed zones get
+      compact tiles; once any zone is named, the rest hide behind a toggle.
+    - System card. When the trouble LED is on but no trouble was reported,
+      it says so and points to `*2`.
+    - Keypad with the LCD, LEDs, long-press, and function keys (always
+      held). Panic buttons fire only after a 3s hold.
+    - Activity feed; clicking a zone filters it.
+    - Optional browser notifications. On phones, cards are reordered by
+      urgency.
+  - Visual checks: headless Firefox through `geckodriver` WebDriver
+    (Firefox is a snap and can't read `/tmp`), with the sim behind a TCP
+    listener.
+- `cmd/dscd`: `serve` (SIGHUP reloads; `--listen`), `config validate`,
+  `config print` (redacted YAML), `version`.
 - `init/dscd.service`: systemd unit (DynamicUser + dialout).
 - Verified on the panel (2026-12-10): `dscd serve` connects at 115200, the
   status report runs no hooks, and a door open/close runs

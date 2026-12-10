@@ -125,3 +125,22 @@ func TestReport(t *testing.T) {
 		}
 	}
 }
+
+func TestSeverity(t *testing.T) {
+	for _, tc := range []struct {
+		e    Event
+		want Severity
+	}{
+		{Event{Message: protocol.ZoneAlarm{Zone: 1}}, SeverityAlarm},
+		{Event{Message: protocol.PanelACTrouble{}}, SeverityTrouble},
+		{Event{Message: protocol.ZoneOpen{Zone: 1}}, SeverityInfo},
+		{Event{Message: protocol.ZoneOpen{Zone: 1}, Report: true}, SeverityDebug},
+		{Event{Message: protocol.LEDStatus{}}, SeverityDebug},
+		{Event{Link: &Link{Up: false}}, SeverityTrouble},
+		{Event{Link: &Link{Up: true}}, SeverityInfo},
+	} {
+		if got := tc.e.Severity(); got != tc.want {
+			t.Errorf("%s: Severity = %v, want %v", tc.e.Name(), got, tc.want)
+		}
+	}
+}

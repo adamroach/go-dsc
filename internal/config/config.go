@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,6 +32,7 @@ type Config struct {
 	Panel  Panel  `mapstructure:"panel"`
 	Log    Log    `mapstructure:"log"`
 	Hooks  Hooks  `mapstructure:"hooks"`
+	HTTP   HTTP   `mapstructure:"http"`
 }
 
 // Serial configures a directly attached IT-100.
@@ -81,6 +83,24 @@ type Names struct {
 	Partitions map[int]string `mapstructure:"partitions"`
 	Users      map[int]string `mapstructure:"users"`
 }
+
+// HTTP configures the REST API, event stream and web dashboard.
+type HTTP struct {
+	// Listen is host:port; empty turns the server off. Listening beyond
+	// loopback needs a Token.
+	Listen string `mapstructure:"listen"`
+	// Token is the bearer token clients must present, and the password
+	// for the dashboard. It is a secret: prefer TokenFile or
+	// DSC_HTTP_TOKEN. Empty means no authentication.
+	Token     string `mapstructure:"token"`
+	TokenFile string `mapstructure:"token_file"`
+	// CertFile and KeyFile turn on HTTPS.
+	CertFile string `mapstructure:"cert_file"`
+	KeyFile  string `mapstructure:"key_file"`
+}
+
+// MinTokenLength is the shortest HTTP token Validate accepts.
+const MinTokenLength = 16
 
 // Log configures logging.
 type Log struct {
@@ -144,6 +164,11 @@ var defaults = map[string]any{
 	"log.level":                       "info",
 	"log.format":                      "json",
 	"hooks.max_concurrent":            4,
+	"http.listen":                     "127.0.0.1:8080",
+	"http.token":                      "",
+	"http.token_file":                 "",
+	"http.cert_file":                  "",
+	"http.key_file":                   "",
 }
 
 // Hook defaults, applied per hook.
@@ -160,6 +185,7 @@ var FlagKeys = map[string]string{
 	"address":    "tcp.address",
 	"log-level":  "log.level",
 	"log-format": "log.format",
+	"listen":     "http.listen",
 }
 
 // Load reads the configuration. If path is empty, it looks for dscd.yaml in
@@ -245,6 +271,13 @@ func (c *Config) finish() error {
 		}
 		c.Panel.AccessCodes.Default = strings.TrimSpace(string(b))
 	}
+	if f := c.HTTP.TokenFile; f != "" && c.HTTP.Token == "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fmt.Errorf("reading http.token_file: %w", err)
+		}
+		c.HTTP.Token = strings.TrimSpace(string(b))
+	}
 	for i := range c.Hooks.Exec {
 		if c.Hooks.Exec[i].Timeout == 0 {
 			c.Hooks.Exec[i].Timeout = DefaultHookTimeout
@@ -328,7 +361,37 @@ func (c *Config) Validate() error {
 		}
 		w.Filter.validate(&errs, key)
 	}
+	c.HTTP.validate(&errs)
 	return errors.Join(errs...)
+}
+
+func (h HTTP) validate(errs *[]error) {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Errorf(format, args...)) }
+	if h.Token != "" && len(h.Token) < MinTokenLength {
+		bad("http.token must be at least %d characters", MinTokenLength)
+	}
+	if (h.CertFile == "") != (h.KeyFile == "") {
+		bad("set both http.cert_file and http.key_file, or neither")
+	}
+	if h.Listen == "" {
+		return
+	}
+	host, _, err := net.SplitHostPort(h.Listen)
+	if err != nil {
+		bad("http.listen: %v", err)
+		return
+	}
+	if h.Token == "" && !isLoopback(host) {
+		bad("http.listen: %s is reachable from the network, so http.token is required", h.Listen)
+	}
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func checkRange(errs *[]error, key string, n, max int) {
@@ -377,6 +440,9 @@ func (c Config) Redacted() Config {
 			r.Panel.AccessCodes.Partitions[p] = redacted
 		}
 	}
+	if r.HTTP.Token != "" {
+		r.HTTP.Token = redacted
+	}
 	r.Hooks.Webhooks = make([]Webhook, len(c.Hooks.Webhooks))
 	for i, w := range c.Hooks.Webhooks {
 		if len(w.Headers) > 0 {
@@ -403,6 +469,9 @@ func (c *Config) RestartNeeded(next *Config) []string {
 	}
 	if c.Log.Format != next.Log.Format {
 		out = append(out, "log.format")
+	}
+	if c.HTTP.Listen != next.HTTP.Listen || c.HTTP.CertFile != next.HTTP.CertFile || c.HTTP.KeyFile != next.HTTP.KeyFile {
+		out = append(out, "http.listen/cert_file/key_file")
 	}
 	if c.Hooks.MaxConcurrent != next.Hooks.MaxConcurrent {
 		out = append(out, "hooks.max_concurrent")

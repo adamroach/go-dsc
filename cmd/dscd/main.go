@@ -88,6 +88,7 @@ restart.`,
 	cmd.Flags().String("device", "", "IT-100 serial port (serial.device)")
 	cmd.Flags().Int("baud", 0, "IT-100 speed (serial.baud)")
 	cmd.Flags().String("address", "", "IT-100 network bridge host:port, instead of --device (tcp.address)")
+	cmd.Flags().String("listen", "", `HTTP API and dashboard address; "" turns it off (http.listen)`)
 	return cmd
 }
 

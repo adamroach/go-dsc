@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"time"
 
 	"github.com/adamroach/go-dsc/internal/config"
 	"github.com/adamroach/go-dsc/internal/eventbus"
 	"github.com/adamroach/go-dsc/internal/hooks"
+	"github.com/adamroach/go-dsc/internal/httpapi"
 	"github.com/adamroach/go-dsc/internal/logging"
 	"github.com/adamroach/go-dsc/it100"
 	"github.com/adamroach/go-dsc/panel"
@@ -30,6 +32,9 @@ type Options struct {
 	// Log is the logger; Level controls it. Zero values mean a no-op logger.
 	Log   *zap.Logger
 	Level zap.AtomicLevel
+	// HTTP builds the HTTP API without listening, for tests to serve
+	// HTTPHandler themselves.
+	HTTP bool
 }
 
 // Daemon is a running dscd.
@@ -41,6 +46,7 @@ type Daemon struct {
 	client *it100.Client
 	bus    *eventbus.Bus
 	hooks  *hooks.Runner
+	http   *httpapi.Server // nil when http.listen is empty
 }
 
 // New builds a daemon from cfg. Call Run to start it.
@@ -75,6 +81,17 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 	}
 	d.client = it100.New(dialer, clientOpts...)
 	d.client.OnMessage(d.handle)
+	if cfg.HTTP.Listen != "" || opts.HTTP {
+		listen := cfg.HTTP.Listen
+		if opts.HTTP {
+			listen = "" // the test serves Handler itself
+		}
+		d.http = httpapi.New(httpapi.Options{
+			Panel: d.panel, Commands: d.client, Bus: d.bus, Log: d.log.Named("http"),
+			Token: cfg.HTTP.Token, Listen: listen,
+			CertFile: cfg.HTTP.CertFile, KeyFile: cfg.HTTP.KeyFile,
+		})
+	}
 	return d, nil
 }
 
@@ -89,6 +106,14 @@ func (d *Daemon) Panel() *panel.Panel { return d.panel }
 // Client returns the IT-100 client, for sending commands.
 func (d *Daemon) Client() *it100.Client { return d.client }
 
+// HTTPHandler returns the HTTP API's handler, or nil if it is off.
+func (d *Daemon) HTTPHandler() http.Handler {
+	if d.http == nil {
+		return nil
+	}
+	return d.http.Handler()
+}
+
 // Bus returns the event bus.
 func (d *Daemon) Bus() *eventbus.Bus { return d.bus }
 
@@ -102,6 +127,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	hookEvents := d.bus.Subscribe("hooks", 256)
 	g.Go(func() error { return d.hooks.Run(ctx, hookEvents) })
 	g.Go(func() error { return d.client.Run(ctx) })
+	if d.http != nil {
+		g.Go(func() error { return d.http.Run(ctx) })
+	}
 	err := g.Wait()
 	d.bus.Close()
 	d.log.Info("stopped")
@@ -117,6 +145,9 @@ func (d *Daemon) Reload(next *config.Config) {
 	}
 	changes := d.panel.SetNames(names(next))
 	d.hooks.SetConfig(next.Hooks)
+	if d.http != nil {
+		d.http.SetToken(next.HTTP.Token)
+	}
 	d.log.Info("configuration reloaded", zap.Int("renamed", len(changes)))
 	if restart := prev.RestartNeeded(next); len(restart) > 0 {
 		d.log.Warn("some changes need a restart", zap.Strings("settings", restart))
@@ -168,19 +199,10 @@ func (d *Daemon) logEvent(e eventbus.Event) {
 
 // level picks how loudly to log a message from the panel.
 func level(c protocol.Code) zapcore.Level {
-	switch c {
-	case protocol.CodeZoneAlarm, protocol.CodeDuressAlarm, protocol.CodePartitionInAlarm,
-		protocol.CodeFireKeyAlarm, protocol.CodeAuxiliaryKeyAlarm, protocol.CodePanicKeyAlarm,
-		protocol.CodeAuxiliaryInputAlarm, protocol.CodeZoneTamper, protocol.CodeKeybusFault,
-		protocol.CodePanelACTrouble, protocol.CodePanelBatteryTrouble, protocol.CodeSystemBellTrouble,
-		protocol.CodeFTCTrouble, protocol.CodeSystemTamper, protocol.CodeFireTroubleAlarm,
-		protocol.CodeSystemError, protocol.CodeCommandError, protocol.CodeKeypadLockout,
-		protocol.CodeInvalidAccessCode:
+	switch eventbus.SeverityOf(c) {
+	case eventbus.SeverityAlarm, eventbus.SeverityTrouble:
 		return zapcore.WarnLevel
-	case protocol.CodeCommandAcknowledge, protocol.CodeBroadcastLabel, protocol.CodeLCDUpdate,
-		protocol.CodeLCDCursor, protocol.CodeLEDStatus, protocol.CodeBeepStatus,
-		protocol.CodeToneStatus, protocol.CodeBuzzerStatus, protocol.CodeDoorChimeStatus,
-		protocol.CodeTimeDateBroadcast:
+	case eventbus.SeverityDebug:
 		return zapcore.DebugLevel
 	}
 	return zapcore.InfoLevel

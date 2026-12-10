@@ -179,3 +179,43 @@ func TestAccessCodesFor(t *testing.T) {
 		t.Errorf("For = %q, %q", a.For(1), a.For(2))
 	}
 }
+
+func TestHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want string // "" for valid
+	}{
+		{`http: {listen: "127.0.0.1:8080"}`, ""},
+		{`http: {listen: "[::1]:8080"}`, ""},
+		{`http: {listen: "localhost:8080"}`, ""},
+		{`http: {listen: ""}`, ""},
+		{`http: {listen: ":8080"}`, "http.token is required"},
+		{`http: {listen: "0.0.0.0:8080"}`, "http.token is required"},
+		{`http: {listen: "0.0.0.0:8080", token: "0123456789abcdef"}`, ""},
+		{`http: {token: "short"}`, "at least 16"},
+		{`http: {listen: "nope"}`, "http.listen"},
+		{`http: {cert_file: /x}`, "both http.cert_file and http.key_file"},
+	} {
+		_, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\n"+tc.yaml+"\n"), nil)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.yaml, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: error %v, want %q", tc.yaml, err, tc.want)
+		}
+	}
+
+	tokenFile := write(t, "token", "0123456789abcdef0123\n")
+	c, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\nhttp: {listen: ':1', token_file: "+tokenFile+"}\n"), nil)
+	if err != nil || c.HTTP.Token != "0123456789abcdef0123" {
+		t.Fatalf("token_file: %v %+v", err, c)
+	}
+	if r := c.Redacted(); r.HTTP.Token != "<redacted>" {
+		t.Errorf("token not redacted: %q", r.HTTP.Token)
+	}
+	next := *c
+	next.HTTP.Listen = ":2"
+	if got := c.RestartNeeded(&next); len(got) != 1 {
+		t.Errorf("RestartNeeded = %v", got)
+	}
+}

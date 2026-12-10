@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101216" media="(prefers-color-scheme: dark)">
+<title>Alarm</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/></svg>
+    <span>Alarm</span>
+  </div>
+  <div id="status-pill" class="pill" role="status" aria-live="polite">Connecting…</div>
+  <div id="trouble-pill" class="pill pill-trouble" hidden></div>
+  <div class="spacer"></div>
+  <time id="clock" class="clock"></time>
+  <button id="notify-btn" class="icon-btn" type="button" title="Notify me of alarms and troubles" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+  </button>
+  <button id="logout-btn" class="icon-btn" type="button" title="Sign out" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+  </button>
+</header>
+
+<div id="banner" class="banner" hidden role="alert"></div>
+
+<main class="layout">
+  <div class="col-main">
+    <section id="partitions" class="partitions" aria-label="Partitions"></section>
+
+    <section id="zones-card" class="card" aria-labelledby="zones-title">
+      <div class="card-head">
+        <h2 id="zones-title">Zones</h2>
+        <span id="zone-summary" class="muted"></span>
+        <div class="spacer"></div>
+        <div class="segmented" role="radiogroup" aria-label="Show zones">
+          <button type="button" role="radio" data-filter="all" aria-checked="true">All</button>
+          <button type="button" role="radio" data-filter="open" aria-checked="false">Open</button>
+          <button type="button" role="radio" data-filter="attention" aria-checked="false">Attention</button>
+        </div>
+        <label id="show-unnamed-wrap" class="switch" hidden>
+          <input id="show-unnamed" type="checkbox"> <span>Unnamed</span>
+        </label>
+      </div>
+      <div id="zones" class="zone-grid"></div>
+      <p id="zones-empty" class="empty" hidden></p>
+    </section>
+
+    <section id="thermostats-card" class="card" aria-labelledby="thermo-title" hidden>
+      <div class="card-head"><h2 id="thermo-title">Thermostats</h2></div>
+      <div id="thermostats" class="thermo-grid"></div>
+    </section>
+  </div>
+
+  <aside class="col-side">
+    <section id="system-card" class="card" aria-labelledby="troubles-title">
+      <div class="card-head"><h2 id="troubles-title">System</h2></div>
+      <ul id="troubles" class="trouble-list"></ul>
+    </section>
+
+    <details id="keypad-card" class="card keypad-card" open>
+      <summary class="card-head">
+        <h2>Keypad</h2>
+        <span class="muted small">Partition 1</span>
+        <div class="spacer"></div>
+        <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div id="keypad" class="keypad" tabindex="0" aria-label="Keypad. Type digits, star and pound to press keys.">
+        <div id="lcd" class="lcd" aria-live="polite"></div>
+        <div id="leds" class="leds"></div>
+        <div class="keys">
+          <button type="button" data-key="1">1</button>
+          <button type="button" data-key="2">2</button>
+          <button type="button" data-key="3">3</button>
+          <button type="button" data-key="4">4</button>
+          <button type="button" data-key="5">5</button>
+          <button type="button" data-key="6">6</button>
+          <button type="button" data-key="7">7</button>
+          <button type="button" data-key="8">8</button>
+          <button type="button" data-key="9">9</button>
+          <button type="button" data-key="*">✱</button>
+          <button type="button" data-key="0">0</button>
+          <button type="button" data-key="#">#</button>
+        </div>
+        <div class="keys keys-nav">
+          <button type="button" data-key="&lt;" aria-label="Scroll left">‹</button>
+          <button type="button" data-key="=" aria-label="Both arrows">‹ ›</button>
+          <button type="button" data-key="&gt;" aria-label="Scroll right">›</button>
+        </div>
+        <div class="keys keys-fn" aria-label="Function keys (held automatically)">
+          <button type="button" data-key="a" data-hold title="Function key 1">Stay</button>
+          <button type="button" data-key="b" data-hold title="Function key 2">Away</button>
+          <button type="button" data-key="c" data-hold title="Function key 3">Chime</button>
+          <button type="button" data-key="d" data-hold title="Function key 4">Reset</button>
+          <button type="button" data-key="e" data-hold title="Function key 5">Exit</button>
+        </div>
+        <p class="hint">Hold any key to long-press it. Function keys use the panel's default programming.</p>
+
+        <h3 class="subhead">Emergency</h3>
+        <div class="panic-row">
+          <button type="button" class="panic" data-panic="fire"><span class="panic-fill"></span><span>Fire</span></button>
+          <button type="button" class="panic" data-panic="ambulance"><span class="panic-fill"></span><span>Medical</span></button>
+          <button type="button" class="panic" data-panic="police"><span class="panic-fill"></span><span>Police</span></button>
+        </div>
+        <p class="hint">Hold for 3 seconds to raise a panic alarm.</p>
+      </div>
+    </details>
+
+    <section id="activity-card" class="card" aria-labelledby="activity-title">
+      <div class="card-head">
+        <h2 id="activity-title">Activity</h2>
+        <div class="spacer"></div>
+        <button id="activity-zone" class="chip" type="button" hidden></button>
+        <div class="segmented" role="radiogroup" aria-label="Show activity">
+          <button type="button" role="radio" data-activity="all" aria-checked="true">All</button>
+          <button type="button" role="radio" data-activity="important" aria-checked="false">Important</button>
+        </div>
+      </div>
+      <ol id="activity" class="activity"></ol>
+      <p id="activity-empty" class="empty" hidden>Nothing yet.</p>
+    </section>
+  </aside>
+</main>
+
+<footer class="footer muted small" id="footer"></footer>
+
+<dialog id="code-dialog" class="dialog code-dialog">
+  <form method="dialog" id="code-form">
+    <h2 id="code-title">Enter code</h2>
+    <div id="code-dots" class="code-dots" aria-live="polite"></div>
+    <input id="code-input" class="visually-hidden" inputmode="numeric" autocomplete="off" maxlength="6" aria-label="Access code">
+    <div class="keys code-keys">
+      <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button>
+      <button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button>
+      <button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button>
+      <button type="button" data-digit="clear" aria-label="Clear">C</button><button type="button" data-digit="0">0</button><button type="button" data-digit="back" aria-label="Delete">⌫</button>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" value="cancel" id="code-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="code-submit" value="ok" disabled>Disarm</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="login-dialog" class="dialog">
+  <form id="login-form">
+    <h2>Sign in</h2>
+    <p class="muted">Enter the access token from dscd's <code>http.token</code> setting.</p>
+    <input id="login-token" type="password" autocomplete="current-password" required aria-label="Token" placeholder="Token">
+    <p id="login-error" class="error" hidden></p>
+    <div class="dialog-actions">
+      <button type="submit" class="btn btn-primary">Sign in</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+</body>
+</html>
