@@ -375,6 +375,10 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - Port 8080 is taken on the dev machine by another service; use another
   `--listen` port for manual runs.
 - `init/dscd.service`: systemd unit (DynamicUser + dialout).
+- USB unplug verified on the panel (2026-12-10): reads fail with "Port
+  has been closed", dials fail with "no such file" while it's out, CPU
+  stays at 0%, and dscd reconnects and reloads state after replugging.
+  The reconnect waits for the next backoff retry (up to 1m).
 - Verified on the panel (2026-12-10): `dscd serve` connects at 115200, the
   status report runs no hooks, and a door open/close runs
   `zone_open`/`zone_restored` and partition ready hooks.
