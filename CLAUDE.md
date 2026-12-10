@@ -233,6 +233,47 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - `Zone`, `Partition`, `Keypad`, `Thermostat` are comparable; `Troubles`
   holds slices and has an `equal` method.
 
+## The daemon (`cmd/dscd` and `internal/`)
+
+- `internal/config`: `Load(path, flags)` is the only place Viper is used.
+  - Precedence: file, then `DSC_*` env (`.`→`_`), then flags (`FlagKeys`).
+  - Every scalar key needs a default, or AutomaticEnv won't see it.
+  - `finish` reads `*_file` secrets and fills per-hook defaults.
+  - `Validate` reports every problem at once.
+  - `Redacted()` and `Map()` back `dscd config print`.
+  - `RestartNeeded` lists changes that a SIGHUP can't apply.
+- `internal/logging`: zap from config, `Slog` for libraries, and `Message`,
+  a redacting zap field for protocol messages.
+- `internal/eventbus`:
+  - `Event` holds a message (or a `Link` up/down), its panel changes, the
+    resolved zone/partition/user names, and `Report`.
+  - `Publish` never blocks; a full subscriber drops events and counts them.
+  - `Report` is true for messages that only restate or first establish
+    state, i.e. the status report after every connect. Alarms and faults
+    are never reports, so one already in progress at connect still fires.
+- `internal/hooks`:
+  - Exec hooks are argv only, with the JSON `Payload` on stdin and `DSC_*`
+    env vars (`DSC_EVENT`, `DSC_ZONE_NAME`, `DSC_FIELD_<NAME>`, ...).
+    Their output is capped at 4KB and logged.
+  - Webhooks retry 5xx/429/network errors with doubling delay; other 4xx
+    fail at once.
+  - Filters: events (snake-case names or codes), zones, partitions, and
+    `status_reports` (default false, so a reconnect doesn't fire 64
+    `zone_restored` hooks).
+  - `max_concurrent` bounds running hooks.
+- `internal/daemon`:
+  - Wires client → `panel.Apply` → `eventbus.New` → log + publish.
+  - Answers Code Required from `access_codes`.
+  - `Reload` applies names, codes, hooks and log level.
+  - Log levels: alarms, troubles and errors are warn; LED/LCD/ack/labels are
+    debug; status-report restatements are debug.
+- `cmd/dscd`: `serve` (SIGHUP reloads), `config validate`, `config print`
+  (redacted YAML), `version`.
+- `init/dscd.service`: systemd unit (DynamicUser + dialout).
+- Verified on the panel (2026-12-10): `dscd serve` connects at 115200, the
+  status report runs no hooks, and a door open/close runs
+  `zone_open`/`zone_restored` and partition ready hooks.
+
 ## Conventions
 
 - Use the `Makefile` for routine tasks rather than ad-hoc `go` commands, and

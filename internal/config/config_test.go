@@ -1,0 +1,181 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/adamroach/go-dsc/protocol"
+	"github.com/spf13/pflag"
+)
+
+func write(t *testing.T, name, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestExampleConfig(t *testing.T) {
+	code := write(t, "code", "1234\n")
+	t.Setenv("DSC_PANEL_ACCESS_CODES_DEFAULT_FILE", code)
+
+	c, err := Load("../../configs/dscd.example.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Serial.Baud != 115200 || !strings.HasPrefix(c.Serial.Device, "/dev/serial/by-id/") {
+		t.Errorf("serial = %+v", c.Serial)
+	}
+	if c.Panel.TimeSync != time.Hour || !c.Panel.VirtualKeypad {
+		t.Errorf("panel = %+v", c.Panel)
+	}
+	if c.Panel.AccessCodes.Default != "1234" {
+		t.Errorf("access code from file = %q", c.Panel.AccessCodes.Default)
+	}
+	if c.Panel.Names.Zones[2] != "Back Door" || c.Panel.Names.Partitions[2] != "Garage" || c.Panel.Names.Users[40] != "Guest" {
+		t.Errorf("names = %+v", c.Panel.Names)
+	}
+	if len(c.Hooks.Exec) != 1 || c.Hooks.Exec[0].Timeout != 30*time.Second || c.Hooks.Exec[0].Command[0] != "/usr/local/bin/notify-alarm" {
+		t.Errorf("exec hooks = %+v", c.Hooks.Exec)
+	}
+	want := []protocol.Code{protocol.CodeZoneAlarm, protocol.CodeDuressAlarm, protocol.CodePartitionInAlarm}
+	if got := c.Hooks.Exec[0].Codes(); len(got) != 3 || got[0] != want[0] || got[2] != want[2] {
+		t.Errorf("codes = %v", got)
+	}
+	if w := c.Hooks.Webhooks[0]; w.Retries != 3 || w.Partitions[0] != 1 {
+		t.Errorf("webhook = %+v", w)
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/ttyUSB0}\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Serial.Baud != 115200 || c.Log.Level != "info" || c.Log.Format != "json" ||
+		c.Panel.TimeSync != time.Hour || !c.Panel.VirtualKeypad || c.Hooks.MaxConcurrent != 4 {
+		t.Errorf("defaults = %+v", c)
+	}
+}
+
+func TestPrecedence(t *testing.T) {
+	path := write(t, "dscd.yaml", `
+serial: {device: /dev/from-file, baud: 9600}
+log: {level: warn}
+`)
+	t.Setenv("DSC_SERIAL_BAUD", "57600")
+	t.Setenv("DSC_LOG_LEVEL", "error")
+	t.Setenv("DSC_PANEL_ACCESS_CODES_DEFAULT", "654321")
+
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.String("device", "", "")
+	flags.String("log-level", "", "")
+	if err := flags.Parse([]string{"--log-level=debug"}); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := Load(path, flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Serial.Device != "/dev/from-file" {
+		t.Errorf("unset flag overrode the file: %q", c.Serial.Device)
+	}
+	if c.Serial.Baud != 57600 {
+		t.Errorf("env didn't override the file: %d", c.Serial.Baud)
+	}
+	if c.Log.Level != "debug" {
+		t.Errorf("flag didn't override env: %q", c.Log.Level)
+	}
+	if c.Panel.AccessCodes.Default != "654321" {
+		t.Errorf("access code from env = %q", c.Panel.AccessCodes.Default)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	_, err := Load(write(t, "dscd.yaml", `
+serial: {device: /dev/x, baud: 4800}
+tcp: {address: "host:1"}
+panel:
+  access_codes: {default: "12a4", partitions: {9: "1234"}}
+  names: {zones: {65: Nope}}
+log: {level: loud, format: xml}
+hooks:
+  exec:
+    - {events: [no_such_event], command: []}
+  webhooks:
+    - {url: "ftp://x", zones: [0]}
+`), nil)
+	if err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	for _, want := range []string{
+		"only one of serial.device and tcp.address",
+		"serial.baud",
+		"panel.access_codes.default must be 4 or 6 digits",
+		"panel.access_codes.partitions: 9",
+		"panel.names.zones: 65",
+		"log.level",
+		"log.format",
+		"hooks.exec[0].command is empty",
+		"hooks.exec[0].events",
+		"hooks.webhooks[0].url",
+		"hooks.webhooks[0].zones: 0",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error doesn't mention %q:\n%v", want, err)
+		}
+	}
+
+	if _, err := Load(write(t, "dscd.yaml", "log: {level: info}\n"), nil); err == nil ||
+		!strings.Contains(err.Error(), "set serial.device or tcp.address") {
+		t.Errorf("missing device: %v", err)
+	}
+}
+
+func TestMissingFile(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "nope.yaml"), nil); err == nil {
+		t.Error("an explicit missing file was accepted")
+	}
+	// With no path and no file anywhere, env vars alone are enough.
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("DSC_TCP_ADDRESS", "localhost:4000")
+	c, err := Load("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TCP.Address != "localhost:4000" {
+		t.Errorf("tcp.address = %q", c.TCP.Address)
+	}
+}
+
+func TestRedacted(t *testing.T) {
+	c := Config{}
+	c.Panel.AccessCodes.Default = "1234"
+	c.Panel.AccessCodes.Partitions = map[int]string{2: "5678"}
+	c.Hooks.Webhooks = []Webhook{{URL: "https://x", Headers: map[string]string{"Authorization": "Bearer s3cret"}}}
+
+	r := c.Redacted()
+	s := strings.Join([]string{r.Panel.AccessCodes.Default, r.Panel.AccessCodes.Partitions[2], r.Hooks.Webhooks[0].Headers["Authorization"]}, " ")
+	for _, secret := range []string{"1234", "5678", "s3cret"} {
+		if strings.Contains(s, secret) {
+			t.Errorf("Redacted leaks %q", secret)
+		}
+	}
+	if c.Panel.AccessCodes.Default != "1234" || c.Hooks.Webhooks[0].Headers["Authorization"] != "Bearer s3cret" {
+		t.Error("Redacted changed the original")
+	}
+}
+
+func TestAccessCodesFor(t *testing.T) {
+	a := AccessCodes{Default: "1111", Partitions: map[int]string{2: "2222"}}
+	if a.For(1) != "1111" || a.For(2) != "2222" {
+		t.Errorf("For = %q, %q", a.For(1), a.For(2))
+	}
+}

@@ -1,0 +1,187 @@
+// Package daemon wires dscd together: the IT-100 client feeds the panel
+// state model, every message becomes an event on the bus, and subscribers
+// (hooks, and later HTTP, gRPC and MQTT) consume them.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"github.com/adamroach/go-dsc/internal/config"
+	"github.com/adamroach/go-dsc/internal/eventbus"
+	"github.com/adamroach/go-dsc/internal/hooks"
+	"github.com/adamroach/go-dsc/internal/logging"
+	"github.com/adamroach/go-dsc/it100"
+	"github.com/adamroach/go-dsc/panel"
+	"github.com/adamroach/go-dsc/protocol"
+	"github.com/adamroach/go-dsc/transport"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"golang.org/x/sync/errgroup"
+)
+
+// Options holds dependencies that tests replace.
+type Options struct {
+	// Dialer overrides the connection from the config (serial or tcp).
+	Dialer it100.Dialer
+	// Log is the logger; Level controls it. Zero values mean a no-op logger.
+	Log   *zap.Logger
+	Level zap.AtomicLevel
+}
+
+// Daemon is a running dscd.
+type Daemon struct {
+	cfg    atomic.Pointer[config.Config]
+	log    *zap.Logger
+	level  zap.AtomicLevel
+	panel  *panel.Panel
+	client *it100.Client
+	bus    *eventbus.Bus
+	hooks  *hooks.Runner
+}
+
+// New builds a daemon from cfg. Call Run to start it.
+func New(cfg *config.Config, opts Options) (*Daemon, error) {
+	d := &Daemon{log: opts.Log, level: opts.Level}
+	if d.log == nil {
+		d.log = zap.NewNop()
+		d.level = zap.NewAtomicLevel()
+	}
+	d.cfg.Store(cfg)
+	d.panel = panel.New(panel.WithNames(names(cfg)))
+	d.bus = eventbus.NewBus(d.log.Named("bus"))
+	d.hooks = hooks.New(cfg.Hooks, d.log.Named("hooks"))
+
+	dialer := opts.Dialer
+	clientOpts := []it100.Option{
+		it100.WithLogger(logging.Slog(d.log.Named("it100"))),
+		it100.WithTimeSync(cfg.Panel.TimeSync, nil),
+		it100.WithVirtualKeypad(cfg.Panel.VirtualKeypad),
+		it100.WithAccessCode(d.accessCode),
+		it100.WithConnStateHandler(d.linkChanged),
+	}
+	switch {
+	case dialer != nil:
+	case cfg.Serial.Device != "":
+		dialer = transport.Serial{Device: cfg.Serial.Device, Baud: cfg.Serial.Baud}
+		clientOpts = append(clientOpts, it100.WithBaudRate(cfg.Serial.Baud))
+	case cfg.TCP.Address != "":
+		dialer = transport.TCP{Addr: cfg.TCP.Address}
+	default:
+		return nil, errors.New("no serial.device or tcp.address")
+	}
+	d.client = it100.New(dialer, clientOpts...)
+	d.client.OnMessage(d.handle)
+	return d, nil
+}
+
+func names(cfg *config.Config) panel.Names {
+	n := cfg.Panel.Names
+	return panel.Names{Zones: n.Zones, Partitions: n.Partitions, Users: n.Users}
+}
+
+// Panel returns the panel state.
+func (d *Daemon) Panel() *panel.Panel { return d.panel }
+
+// Client returns the IT-100 client, for sending commands.
+func (d *Daemon) Client() *it100.Client { return d.client }
+
+// Bus returns the event bus.
+func (d *Daemon) Bus() *eventbus.Bus { return d.bus }
+
+// Run runs the daemon until ctx is cancelled.
+func (d *Daemon) Run(ctx context.Context) error {
+	cfg := d.cfg.Load()
+	d.log.Info("starting", zap.String("device", cfg.Serial.Device), zap.String("address", cfg.TCP.Address),
+		zap.Int("exec_hooks", len(cfg.Hooks.Exec)), zap.Int("webhooks", len(cfg.Hooks.Webhooks)))
+
+	g, ctx := errgroup.WithContext(ctx)
+	hookEvents := d.bus.Subscribe("hooks", 256)
+	g.Go(func() error { return d.hooks.Run(ctx, hookEvents) })
+	g.Go(func() error { return d.client.Run(ctx) })
+	err := g.Wait()
+	d.bus.Close()
+	d.log.Info("stopped")
+	return err
+}
+
+// Reload applies a new configuration: names, access codes, hooks and log
+// level change at once. Other changes are logged as needing a restart.
+func (d *Daemon) Reload(next *config.Config) {
+	prev := d.cfg.Swap(next)
+	if lvl, err := zapcore.ParseLevel(next.Log.Level); err == nil {
+		d.level.SetLevel(lvl)
+	}
+	changes := d.panel.SetNames(names(next))
+	d.hooks.SetConfig(next.Hooks)
+	d.log.Info("configuration reloaded", zap.Int("renamed", len(changes)))
+	if restart := prev.RestartNeeded(next); len(restart) > 0 {
+		d.log.Warn("some changes need a restart", zap.Strings("settings", restart))
+	}
+}
+
+func (d *Daemon) accessCode(_ context.Context, partition int) (string, error) {
+	if code := d.cfg.Load().Panel.AccessCodes.For(partition); code != "" {
+		return code, nil
+	}
+	return "", fmt.Errorf("no access code configured for partition %d", partition)
+}
+
+func (d *Daemon) linkChanged(up bool, err error) {
+	link := &eventbus.Link{Up: up}
+	if err != nil {
+		link.Error = err.Error()
+	}
+	d.bus.Publish(eventbus.Event{Time: time.Now(), Link: link})
+}
+
+// handle runs on the IT-100 read goroutine for every message.
+func (d *Daemon) handle(m protocol.Message) {
+	changes := d.panel.Apply(m)
+	e := eventbus.New(time.Now(), m, changes, d.panel)
+	d.logEvent(e)
+	d.bus.Publish(e)
+}
+
+func (d *Daemon) logEvent(e eventbus.Event) {
+	lvl := level(e.Code())
+	if e.Report && lvl == zapcore.InfoLevel {
+		lvl = zapcore.DebugLevel
+	}
+	if ce := d.log.Check(lvl, e.Code().Title()); ce != nil {
+		fields := []zap.Field{logging.Message("msg", e.Message)}
+		if e.ZoneName != "" {
+			fields = append(fields, zap.String("zone_name", e.ZoneName))
+		}
+		if e.PartitionName != "" {
+			fields = append(fields, zap.String("partition_name", e.PartitionName))
+		}
+		if e.UserName != "" {
+			fields = append(fields, zap.String("user_name", e.UserName))
+		}
+		ce.Write(fields...)
+	}
+}
+
+// level picks how loudly to log a message from the panel.
+func level(c protocol.Code) zapcore.Level {
+	switch c {
+	case protocol.CodeZoneAlarm, protocol.CodeDuressAlarm, protocol.CodePartitionInAlarm,
+		protocol.CodeFireKeyAlarm, protocol.CodeAuxiliaryKeyAlarm, protocol.CodePanicKeyAlarm,
+		protocol.CodeAuxiliaryInputAlarm, protocol.CodeZoneTamper, protocol.CodeKeybusFault,
+		protocol.CodePanelACTrouble, protocol.CodePanelBatteryTrouble, protocol.CodeSystemBellTrouble,
+		protocol.CodeFTCTrouble, protocol.CodeSystemTamper, protocol.CodeFireTroubleAlarm,
+		protocol.CodeSystemError, protocol.CodeCommandError, protocol.CodeKeypadLockout,
+		protocol.CodeInvalidAccessCode:
+		return zapcore.WarnLevel
+	case protocol.CodeCommandAcknowledge, protocol.CodeBroadcastLabel, protocol.CodeLCDUpdate,
+		protocol.CodeLCDCursor, protocol.CodeLEDStatus, protocol.CodeBeepStatus,
+		protocol.CodeToneStatus, protocol.CodeBuzzerStatus, protocol.CodeDoorChimeStatus,
+		protocol.CodeTimeDateBroadcast:
+		return zapcore.DebugLevel
+	}
+	return zapcore.InfoLevel
+}

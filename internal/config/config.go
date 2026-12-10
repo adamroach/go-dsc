@@ -1,0 +1,454 @@
+// Package config loads dscd's configuration with Viper: a YAML file,
+// overridden by DSC_* environment variables, overridden by command-line
+// flags. It is the only package that touches Viper; everything else gets a
+// typed Config.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/adamroach/go-dsc/protocol"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/pflag"
+	"github.com/spf13/viper"
+)
+
+// EnvPrefix prefixes environment variables: serial.device is read from
+// DSC_SERIAL_DEVICE.
+const EnvPrefix = "DSC"
+
+// Config is dscd's configuration.
+type Config struct {
+	Serial Serial `mapstructure:"serial"`
+	TCP    TCP    `mapstructure:"tcp"`
+	Panel  Panel  `mapstructure:"panel"`
+	Log    Log    `mapstructure:"log"`
+	Hooks  Hooks  `mapstructure:"hooks"`
+}
+
+// Serial configures a directly attached IT-100.
+type Serial struct {
+	// Device is the serial port, e.g. /dev/serial/by-id/usb-Prolific_...
+	Device string `mapstructure:"device"`
+	// Baud is the speed to keep the IT-100 at.
+	Baud int `mapstructure:"baud"`
+}
+
+// TCP configures an IT-100 behind a serial-to-network bridge.
+type TCP struct {
+	// Address is host:port. Set it instead of serial.device.
+	Address string `mapstructure:"address"`
+}
+
+// Panel configures how dscd talks to the panel.
+type Panel struct {
+	// TimeSync is how often to set the panel clock; 0 turns it off.
+	TimeSync time.Duration `mapstructure:"time_sync"`
+	// VirtualKeypad turns on keypad output (LCD, LEDs) for the web keypad.
+	VirtualKeypad bool        `mapstructure:"virtual_keypad"`
+	AccessCodes   AccessCodes `mapstructure:"access_codes"`
+	Names         Names       `mapstructure:"names"`
+}
+
+// AccessCodes holds the codes dscd answers Code Required with. They are
+// secrets: prefer DefaultFile or the DSC_PANEL_ACCESS_CODES_DEFAULT
+// environment variable to writing them in the config file.
+type AccessCodes struct {
+	Default     string `mapstructure:"default"`
+	DefaultFile string `mapstructure:"default_file"`
+	// Partitions overrides Default for individual partitions.
+	Partitions map[int]string `mapstructure:"partitions"`
+}
+
+// For returns the access code for partition p, or "" if there is none.
+func (a AccessCodes) For(p int) string {
+	if c := a.Partitions[p]; c != "" {
+		return c
+	}
+	return a.Default
+}
+
+// Names overrides the panel's labels.
+type Names struct {
+	Zones      map[int]string `mapstructure:"zones"`
+	Partitions map[int]string `mapstructure:"partitions"`
+	Users      map[int]string `mapstructure:"users"`
+}
+
+// Log configures logging.
+type Log struct {
+	// Level is debug, info, warn or error.
+	Level string `mapstructure:"level"`
+	// Format is json or console.
+	Format string `mapstructure:"format"`
+}
+
+// Hooks configures actions run on panel events.
+type Hooks struct {
+	Exec     []ExecHook `mapstructure:"exec"`
+	Webhooks []Webhook  `mapstructure:"webhooks"`
+	// MaxConcurrent limits how many hooks run at once.
+	MaxConcurrent int `mapstructure:"max_concurrent"`
+}
+
+// Filter selects events. An empty field matches everything.
+type Filter struct {
+	// Events lists IT-100 messages by name ("zone_open", "ZoneOpen") or
+	// code ("609").
+	Events []string `mapstructure:"events"`
+	// Zones and Partitions restrict events that carry a zone or partition.
+	Zones      []int `mapstructure:"zones"`
+	Partitions []int `mapstructure:"partitions"`
+	// StatusReports includes messages that only restate state, as every
+	// status report does after (re)connecting. Off by default, so a
+	// reconnect doesn't run "zone restored" hooks for every zone.
+	StatusReports bool `mapstructure:"status_reports"`
+}
+
+// ExecHook runs a program for matching events. The program gets the event
+// as JSON on stdin and as DSC_* environment variables. It is run directly,
+// not through a shell.
+type ExecHook struct {
+	Filter  `mapstructure:",squash"`
+	Command []string      `mapstructure:"command"`
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// Webhook POSTs matching events as JSON to a URL.
+type Webhook struct {
+	Filter  `mapstructure:",squash"`
+	URL     string            `mapstructure:"url"`
+	Headers map[string]string `mapstructure:"headers"`
+	Timeout time.Duration     `mapstructure:"timeout"`
+	// Retries is how many times to retry a failed delivery.
+	Retries int `mapstructure:"retries"`
+}
+
+// defaults lists every scalar key with its default. Listing every key also
+// makes Viper read it from the environment.
+var defaults = map[string]any{
+	"serial.device":                   "",
+	"serial.baud":                     115200,
+	"tcp.address":                     "",
+	"panel.time_sync":                 time.Hour,
+	"panel.virtual_keypad":            true,
+	"panel.access_codes.default":      "",
+	"panel.access_codes.default_file": "",
+	"log.level":                       "info",
+	"log.format":                      "json",
+	"hooks.max_concurrent":            4,
+}
+
+// Hook defaults, applied per hook.
+const (
+	DefaultHookTimeout    = 30 * time.Second
+	DefaultWebhookTimeout = 10 * time.Second
+	DefaultWebhookRetries = 3
+)
+
+// FlagKeys maps command-line flag names to config keys.
+var FlagKeys = map[string]string{
+	"device":     "serial.device",
+	"baud":       "serial.baud",
+	"address":    "tcp.address",
+	"log-level":  "log.level",
+	"log-format": "log.format",
+}
+
+// Load reads the configuration. If path is empty, it looks for dscd.yaml in
+// the working directory, $XDG_CONFIG_HOME/dscd and /etc/dscd, and runs on
+// defaults if there is none. flags may be nil; flags named in FlagKeys
+// override the file when they are set.
+func Load(path string, flags *pflag.FlagSet) (*Config, error) {
+	v := viper.New()
+	for k, d := range defaults {
+		v.SetDefault(k, d)
+	}
+	v.SetEnvPrefix(EnvPrefix)
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+
+	if path != "" {
+		v.SetConfigFile(path)
+	} else {
+		v.SetConfigName("dscd")
+		v.SetConfigType("yaml")
+		v.AddConfigPath(".")
+		if dir, err := os.UserConfigDir(); err == nil {
+			v.AddConfigPath(filepath.Join(dir, "dscd"))
+		}
+		v.AddConfigPath("/etc/dscd")
+	}
+	if err := v.ReadInConfig(); err != nil {
+		if _, notFound := errors.AsType[viper.ConfigFileNotFoundError](err); !notFound || path != "" {
+			return nil, fmt.Errorf("reading config: %w", err)
+		}
+	}
+
+	if flags != nil {
+		for name, key := range FlagKeys {
+			if f := flags.Lookup(name); f != nil {
+				if err := v.BindPFlag(key, f); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	var c Config
+	if err := v.Unmarshal(&c, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeDurationHookFunc(),
+		mapstructure.StringToSliceHookFunc(","),
+	))); err != nil {
+		return nil, fmt.Errorf("parsing config: %w", err)
+	}
+	if err := c.finish(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// File returns the config file Load would read, or "" if there is none.
+func File(path string) string {
+	if path != "" {
+		return path
+	}
+	dirs := []string{"."}
+	if dir, err := os.UserConfigDir(); err == nil {
+		dirs = append(dirs, filepath.Join(dir, "dscd"))
+	}
+	dirs = append(dirs, "/etc/dscd")
+	for _, d := range dirs {
+		for _, ext := range []string{".yaml", ".yml"} {
+			f := filepath.Join(d, "dscd"+ext)
+			if _, err := os.Stat(f); err == nil {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// finish reads secret files, fills per-hook defaults and validates.
+func (c *Config) finish() error {
+	if f := c.Panel.AccessCodes.DefaultFile; f != "" && c.Panel.AccessCodes.Default == "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fmt.Errorf("reading panel.access_codes.default_file: %w", err)
+		}
+		c.Panel.AccessCodes.Default = strings.TrimSpace(string(b))
+	}
+	for i := range c.Hooks.Exec {
+		if c.Hooks.Exec[i].Timeout == 0 {
+			c.Hooks.Exec[i].Timeout = DefaultHookTimeout
+		}
+	}
+	for i := range c.Hooks.Webhooks {
+		w := &c.Hooks.Webhooks[i]
+		if w.Timeout == 0 {
+			w.Timeout = DefaultWebhookTimeout
+		}
+		if w.Retries == 0 {
+			w.Retries = DefaultWebhookRetries
+		}
+	}
+	return c.Validate()
+}
+
+// Validate checks the configuration and reports every problem it finds.
+func (c *Config) Validate() error {
+	var errs []error
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
+	switch {
+	case c.Serial.Device == "" && c.TCP.Address == "":
+		bad("set serial.device or tcp.address")
+	case c.Serial.Device != "" && c.TCP.Address != "":
+		bad("set only one of serial.device and tcp.address")
+	}
+	if _, err := protocol.BaudRateOf(c.Serial.Baud); err != nil {
+		bad("serial.baud: %d is not one of 9600, 19200, 38400, 57600, 115200", c.Serial.Baud)
+	}
+	if c.Panel.TimeSync < 0 {
+		bad("panel.time_sync must not be negative")
+	}
+	checkCode := func(key, code string) {
+		if code == "" {
+			return
+		}
+		if len(code) != 4 && len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+			bad("%s must be 4 or 6 digits", key)
+		}
+	}
+	checkCode("panel.access_codes.default", c.Panel.AccessCodes.Default)
+	for p, code := range c.Panel.AccessCodes.Partitions {
+		checkRange(&errs, "panel.access_codes.partitions", p, 8)
+		checkCode(fmt.Sprintf("panel.access_codes.partitions.%d", p), code)
+	}
+	for z := range c.Panel.Names.Zones {
+		checkRange(&errs, "panel.names.zones", z, 64)
+	}
+	for p := range c.Panel.Names.Partitions {
+		checkRange(&errs, "panel.names.partitions", p, 8)
+	}
+	for u := range c.Panel.Names.Users {
+		checkRange(&errs, "panel.names.users", u, 42)
+	}
+	switch c.Log.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		bad("log.level: %q is not debug, info, warn or error", c.Log.Level)
+	}
+	switch c.Log.Format {
+	case "json", "console":
+	default:
+		bad("log.format: %q is not json or console", c.Log.Format)
+	}
+	if c.Hooks.MaxConcurrent < 1 {
+		bad("hooks.max_concurrent must be at least 1")
+	}
+	for i, h := range c.Hooks.Exec {
+		key := fmt.Sprintf("hooks.exec[%d]", i)
+		if len(h.Command) == 0 {
+			bad("%s.command is empty", key)
+		}
+		h.Filter.validate(&errs, key)
+	}
+	for i, w := range c.Hooks.Webhooks {
+		key := fmt.Sprintf("hooks.webhooks[%d]", i)
+		if !strings.HasPrefix(w.URL, "http://") && !strings.HasPrefix(w.URL, "https://") {
+			bad("%s.url must be an http or https URL", key)
+		}
+		w.Filter.validate(&errs, key)
+	}
+	return errors.Join(errs...)
+}
+
+func checkRange(errs *[]error, key string, n, max int) {
+	if n < 1 || n > max {
+		*errs = append(*errs, fmt.Errorf("%s: %d is outside 1-%d", key, n, max))
+	}
+}
+
+func (f Filter) validate(errs *[]error, key string) {
+	for _, e := range f.Events {
+		if _, err := protocol.ParseCode(e); err != nil {
+			*errs = append(*errs, fmt.Errorf("%s.events: %w", key, err))
+		}
+	}
+	for _, z := range f.Zones {
+		checkRange(errs, key+".zones", z, 64)
+	}
+	for _, p := range f.Partitions {
+		checkRange(errs, key+".partitions", p, 8)
+	}
+}
+
+// Codes returns the filter's events as codes. Validate has checked them.
+func (f Filter) Codes() []protocol.Code {
+	var out []protocol.Code
+	for _, e := range f.Events {
+		if c, err := protocol.ParseCode(e); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+const redacted = "<redacted>"
+
+// Redacted returns a copy with access codes and webhook headers replaced,
+// safe to print or log.
+func (c Config) Redacted() Config {
+	r := c
+	if r.Panel.AccessCodes.Default != "" {
+		r.Panel.AccessCodes.Default = redacted
+	}
+	if len(c.Panel.AccessCodes.Partitions) > 0 {
+		r.Panel.AccessCodes.Partitions = map[int]string{}
+		for p := range c.Panel.AccessCodes.Partitions {
+			r.Panel.AccessCodes.Partitions[p] = redacted
+		}
+	}
+	r.Hooks.Webhooks = make([]Webhook, len(c.Hooks.Webhooks))
+	for i, w := range c.Hooks.Webhooks {
+		if len(w.Headers) > 0 {
+			h := map[string]string{}
+			for k := range w.Headers {
+				h[k] = redacted
+			}
+			w.Headers = h
+		}
+		r.Hooks.Webhooks[i] = w
+	}
+	return r
+}
+
+// RestartNeeded reports which settings differ between c and next in ways
+// that a reload can't apply.
+func (c *Config) RestartNeeded(next *Config) []string {
+	var out []string
+	if c.Serial != next.Serial || c.TCP != next.TCP {
+		out = append(out, "serial/tcp")
+	}
+	if c.Panel.TimeSync != next.Panel.TimeSync || c.Panel.VirtualKeypad != next.Panel.VirtualKeypad {
+		out = append(out, "panel.time_sync/virtual_keypad")
+	}
+	if c.Log.Format != next.Log.Format {
+		out = append(out, "log.format")
+	}
+	if c.Hooks.MaxConcurrent != next.Hooks.MaxConcurrent {
+		out = append(out, "hooks.max_concurrent")
+	}
+	return out
+}
+
+// Equal reports whether two configs are the same.
+func (c *Config) Equal(o *Config) bool { return reflect.DeepEqual(c, o) }
+
+// Map returns c as nested maps keyed like the config file, with durations
+// as strings ("1h0m0s"), for printing.
+func (c Config) Map() map[string]any {
+	return toMap(reflect.ValueOf(c)).(map[string]any)
+}
+
+var durationType = reflect.TypeFor[time.Duration]()
+
+func toMap(v reflect.Value) any {
+	if v.Type() == durationType {
+		return time.Duration(v.Int()).String()
+	}
+	switch v.Kind() {
+	case reflect.Struct:
+		m := map[string]any{}
+		for i := range v.NumField() {
+			tag := v.Type().Field(i).Tag.Get("mapstructure")
+			if tag == ",squash" {
+				maps.Copy(m, toMap(v.Field(i)).(map[string]any))
+				continue
+			}
+			m[tag] = toMap(v.Field(i))
+		}
+		return m
+	case reflect.Slice:
+		out := make([]any, v.Len())
+		for i := range out {
+			out[i] = toMap(v.Index(i))
+		}
+		return out
+	case reflect.Map:
+		out := reflect.MakeMapWithSize(reflect.MapOf(v.Type().Key(), reflect.TypeFor[any]()), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			out.SetMapIndex(it.Key(), reflect.ValueOf(toMap(it.Value())))
+		}
+		return out.Interface()
+	}
+	return v.Interface()
+}

@@ -1,0 +1,71 @@
+# dscd configuration. Copy to /etc/dscd/dscd.yaml (or ./dscd.yaml).
+#
+# Every setting can also come from an environment variable named after its
+# key: serial.device is DSC_SERIAL_DEVICE, panel.access_codes.default is
+# DSC_PANEL_ACCESS_CODES_DEFAULT. Command-line flags (dscd serve --help)
+# override both.
+
+# How to reach the IT-100: a local serial port...
+serial:
+  # A /dev/serial/by-id path survives replugging into another USB port.
+  device: /dev/serial/by-id/usb-Prolific_Technology_Inc._USB-Serial_Controller-if00-port0
+  # dscd finds the module's current speed and changes it to this.
+  baud: 115200
+
+# ...or a serial-to-network bridge such as ser2net (instead of serial.device).
+# tcp:
+#   address: 192.0.2.10:4000
+
+panel:
+  # How often to set the panel clock from this computer's. 0 turns it off.
+  time_sync: 1h
+  # Keypad output (LCD text and LEDs) for the web keypad.
+  virtual_keypad: true
+
+  # The code dscd sends when the panel asks for one. Keep it out of this
+  # file: use default_file, or DSC_PANEL_ACCESS_CODES_DEFAULT.
+  access_codes:
+    default_file: /etc/dscd/access-code
+    # partitions:
+    #   2: "5678"
+
+  # The panel's own labels are usually factory defaults ("Zone 01"); name
+  # things here.
+  names:
+    zones:
+      1: Front Door
+      2: Back Door
+      3: Garage Door
+    partitions:
+      1: House
+      2: Garage
+    users:
+      1: Master
+      40: Guest
+
+log:
+  level: info   # debug, info, warn, error
+  format: json  # json or console
+
+hooks:
+  # How many hooks may run at once; events beyond that wait.
+  max_concurrent: 4
+
+  # Programs to run. They are run directly, not through a shell. Each gets
+  # the event as JSON on stdin and as environment variables: DSC_EVENT
+  # (e.g. ZoneOpen), DSC_CODE (609), DSC_ZONE, DSC_ZONE_NAME, DSC_PARTITION,
+  # DSC_PARTITION_NAME, DSC_USER, DSC_USER_NAME, ...
+  exec:
+    - events: [zone_alarm, duress_alarm, partition_in_alarm]
+      command: [/usr/local/bin/notify-alarm]
+      timeout: 30s
+
+  # URLs to POST each matching event to, as JSON.
+  webhooks:
+    - events: [partition_armed, partition_disarmed]
+      partitions: [1]
+      url: https://example.com/hooks/alarm
+      # headers:
+      #   Authorization: Bearer ...
+      timeout: 10s
+      retries: 3

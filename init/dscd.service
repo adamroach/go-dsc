@@ -1,0 +1,28 @@
+# systemd unit for dscd. Install with:
+#   sudo install -m 0755 bin/dscd /usr/local/bin/dscd
+#   sudo install -D -m 0640 configs/dscd.example.yaml /etc/dscd/dscd.yaml
+#   sudo install -m 0644 init/dscd.service /etc/systemd/system/dscd.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now dscd
+# Reload configuration with: sudo systemctl reload dscd
+[Unit]
+Description=DSC alarm panel daemon (IT-100)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/dscd serve --config /etc/dscd/dscd.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+# Run unprivileged, with access to serial ports only.
+DynamicUser=yes
+SupplementaryGroups=dialout
+ConfigurationDirectory=dscd
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
