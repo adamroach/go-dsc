@@ -7,7 +7,9 @@
 #
 # Each field is Name:kind[:GoType][!]
 #   dN    unsigned decimal, exactly N digits                  -> int (or GoType)
-#   sN    signed decimal, exactly N characters ("-05", "072") -> int
+#   temp  3 digits holding a byte whose top bit is the sign
+#         (sign and magnitude, -127 to 127): "005" is 5,
+#         "133" is -5                                         -> int
 #   b1    one digit, 0 or 1                                   -> bool
 #   c1    one character                                       -> byte
 #   tN    exactly N characters of text                        -> string
@@ -38,19 +40,19 @@
 070 | KeyPressed                  | Key Pressed                       | Sends one virtual keypad key press. | Key:c1
 080 | BaudRateChange              | Baud Rate Change                  | Changes the IT-100 serial speed. | Rate:d1:BaudRate
 095 | GetTemperatureSetPoint      | Get Temperature Set Point         | Asks for the set points of Thermostat (1-4). | Thermostat:d1
-096 | TemperatureChange           | Temperature Change                | Changes a thermostat set point. Type is '+', '-' or '='; Mode is 'C' (cool) or 'H' (heat). | Thermostat:d1 Type:c1 Mode:c1 Temperature:d3
+096 | TemperatureChange           | Temperature Change                | Changes a thermostat set point held in the IT-100 (send GetTemperatureSetPoint first, SaveTemperatureSetting after). SetPoint is 'C' (cool) or 'H' (heat); Mode is '+' (up 1 degree), '-' (down 1 degree) or '=' (set to Temperature). | Thermostat:d1 SetPoint:c1 Mode:c1 Temperature:temp
 097 | SaveTemperatureSetting      | Save Temperature Setting          | Saves the settings of Thermostat (1-4). | Thermostat:d1
-200 | CodeSend                    | Code Send                         | Answers a CodeRequired (900) with an access code. | AccessCode:t*!
+200 | CodeSend                    | Code Send                         | Answers a CodeRequired (900) for Partition with an access code of the length it asked for. | Partition:d1 AccessCode:t*!
 
 # --- IT-100 -> application -------------------------------------------------
 500 | CommandAcknowledge          | Command Acknowledge               | Acknowledges a command the IT-100 received. | Command:d3:Code
 501 | CommandError                | Command Error                     | Reports a command with a bad checksum or format. |
-502 | SystemError                 | System Error                      | Reports an IT-100 or panel error. | Error:d3
+502 | SystemError                 | System Error                      | Reports that the IT-100 rejected a command. | Error:d3:SystemErrorCode
 550 | TimeDateBroadcast           | Time/Date Broadcast               | Reports the panel clock. | Time:time
-560 | RingDetected                | Ring Detected                     | Reports a ring on the telephone line. |
-561 | IndoorTemperatureBroadcast  | Indoor Temperature Broadcast      | Reports the indoor temperature at Thermostat. | Thermostat:d1 Temperature:s3
-562 | OutdoorTemperatureBroadcast | Outdoor Temperature Broadcast     | Reports the outdoor temperature at Thermostat. | Thermostat:d1 Temperature:s3
-563 | ThermostatSetPoints         | Thermostat Set Points             | Reports the cooling and heating set points of Thermostat. | Thermostat:d1 Cool:d3 Heat:d3
+560 | RingDetected                | Ring Detected                     | Reports a ring on the telephone line (needs an Escort 5580TC module). | Time:time
+561 | IndoorTemperatureBroadcast  | Indoor Temperature Broadcast      | Reports the indoor temperature at Thermostat. | Thermostat:d1 Temperature:temp
+562 | OutdoorTemperatureBroadcast | Outdoor Temperature Broadcast     | Reports the outdoor temperature at Thermostat. | Thermostat:d1 Temperature:temp
+563 | ThermostatSetPoints         | Thermostat Set Points             | Reports the cooling and heating set points of Thermostat. | Thermostat:d1 Cool:temp Heat:temp
 570 | BroadcastLabel              | Broadcast Labels                  | Reports one programmed label (zone, partition and so on); Text is space-padded to 32 characters. | Label:d3 Text:t*
 580 | BaudRateSet                 | Baud Rate Set                     | Reports the IT-100 serial speed. | Rate:d1:BaudRate
 601 | ZoneAlarm                   | Zone Alarm                        | Reports an alarm on Zone in Partition. | Partition:d1 Zone:d3
@@ -116,6 +118,8 @@
 841 | TroubleLEDOff               | Trouble Status Restore (LED Off)  | Reports that the trouble LED went off for Partition. | Partition:d1
 842 | FireTroubleAlarm            | Fire Trouble Alarm                | Reports a fire trouble. |
 843 | FireTroubleAlarmRestore     | Fire Trouble Alarm Restored       | Reports that the fire trouble has been restored. |
+896 | KeybusFault                 | Keybus Fault                      | Reports a fault on the Keybus between the IT-100 and the panel. |
+897 | KeybusFaultRestore          | Keybus Fault Restore              | Reports that the Keybus fault has been restored. Sent in every status report when there is no fault. |
 900 | CodeRequired                | Code Required                     | Asks for an access code of Length digits for Partition; answer with CodeSend. | Partition:d1 Length:d1
 901 | LCDUpdate                   | LCD Update                        | Writes Text to the virtual keypad LCD at Line (0-1), Column (0-15). | Line:d1 Column:d2 Text:l2
 902 | LCDCursor                   | LCD Cursor                        | Moves the virtual keypad cursor. | Type:d1:CursorType Line:d1 Column:d2

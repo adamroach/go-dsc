@@ -3,6 +3,7 @@ package it100
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/adamroach/go-dsc/protocol"
@@ -44,32 +45,115 @@ func (c *Client) ArmNoEntryDelay(ctx context.Context, p int) error {
 	return c.Send(ctx, protocol.PartitionArmNoEntryDelay{Partition: p})
 }
 
-// ArmWithCode arms partition p with an access code.
+// sixDigitCode checks an access code and pads a 4-digit code to the 6
+// digits that arm and disarm commands require ("1234" becomes "123400").
+func sixDigitCode(code string) (string, error) {
+	for i := range len(code) {
+		if code[i] < '0' || code[i] > '9' {
+			return "", fmt.Errorf("it100: access code must be digits")
+		}
+	}
+	switch len(code) {
+	case 4:
+		return code + "00", nil
+	case 6:
+		return code, nil
+	}
+	return "", fmt.Errorf("it100: access code must be 4 or 6 digits, not %d", len(code))
+}
+
+// ArmWithCode arms partition p in away mode with a 4- or 6-digit access
+// code. The IT-100 answers SystemError 024 if the partition isn't ready.
 func (c *Client) ArmWithCode(ctx context.Context, p int, code string) error {
 	if err := checkPartition(p); err != nil {
+		return err
+	}
+	code, err := sixDigitCode(code)
+	if err != nil {
 		return err
 	}
 	return c.Send(ctx, protocol.PartitionArmWithCode{Partition: p, AccessCode: code})
 }
 
-// Disarm disarms partition p with an access code.
+// Disarm disarms partition p, silencing any alarm, with a 4- or 6-digit
+// access code. The IT-100 answers SystemError 023 if the partition isn't
+// armed.
 func (c *Client) Disarm(ctx context.Context, p int, code string) error {
 	if err := checkPartition(p); err != nil {
+		return err
+	}
+	code, err := sixDigitCode(code)
+	if err != nil {
 		return err
 	}
 	return c.Send(ctx, protocol.PartitionDisarm{Partition: p, AccessCode: code})
 }
 
-// PressKeys sends keys to the virtual keypad, one KeyPressed per character:
-// 0-9, *, #, F, A, P (fire, auxiliary, panic), a-e (function keys 1-5), <
-// and > (arrows), = (both arrows) and ^ (break).
+// Keypad keys for PressKeys and LongPress, besides 0-9, * and #.
+const (
+	KeyFire       = 'F' // [F] panic key
+	KeyAuxiliary  = 'A' // [A] panic key
+	KeyPanic      = 'P' // [P] panic key
+	KeyLeft       = '<'
+	KeyRight      = '>'
+	KeyBothArrows = '='
+	KeyBreak      = '^' // releases the previous key
+	// Function keys 1-5 are 'a' to 'e'.
+)
+
+const validKeys = "0123456789*#FAPabcde<>=^"
+
+// LongPressDuration is how long LongPress holds a key.
+const LongPressDuration = 1500 * time.Millisecond
+
+// PressKeys presses each key in keys on the virtual keypad and releases it
+// with a break (^), as the IT-100 requires. Virtual keypad control must be
+// on (it is by default; see WithVirtualKeypad).
 func (c *Client) PressKeys(ctx context.Context, keys string) error {
+	if err := checkKeys(keys); err != nil {
+		return err
+	}
 	for i := range len(keys) {
-		if err := c.Send(ctx, protocol.KeyPressed{Key: keys[i]}); err != nil {
+		if err := c.press(ctx, keys[i], 0); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// LongPress holds key for LongPressDuration, which some keypad functions
+// need, then releases it.
+func (c *Client) LongPress(ctx context.Context, key byte) error {
+	if err := checkKeys(string(key)); err != nil {
+		return err
+	}
+	return c.press(ctx, key, LongPressDuration)
+}
+
+func checkKeys(keys string) error {
+	for i := range len(keys) {
+		if !strings.ContainsRune(validKeys, rune(keys[i])) {
+			return fmt.Errorf("it100: %q is not a keypad key (want one of %s)", keys[i], validKeys)
+		}
+	}
+	return nil
+}
+
+func (c *Client) press(ctx context.Context, key byte, hold time.Duration) error {
+	if err := c.Send(ctx, protocol.KeyPressed{Key: key}); err != nil {
+		return err
+	}
+	if key == KeyBreak {
+		return nil
+	}
+	if hold > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(hold):
+		}
+	}
+	return c.Send(ctx, protocol.KeyPressed{Key: KeyBreak})
 }
 
 // Panic triggers a fire, ambulance or police panic alarm.

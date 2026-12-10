@@ -270,7 +270,7 @@ func TestCodeRequired(t *testing.T) {
 				t.Fatal(err)
 			}
 			synctest.Wait()
-			want := protocol.Message(protocol.CodeSend{AccessCode: tc.want})
+			want := protocol.Message(protocol.CodeSend{Partition: 1, AccessCode: tc.want})
 			if got := sim.Received(); !slices.Equal(got, []protocol.Message{want}) {
 				t.Errorf("length %d: sent %v, want %v", tc.length, got, want)
 			}
@@ -372,6 +372,69 @@ func TestEmptyReadsReconnectInsteadOfSpinning(t *testing.T) {
 		// io.ErrNoProgress, and the client backs off.
 		if dials != 3 {
 			t.Errorf("%d dials in 4s, want 3", dials)
+		}
+	})
+}
+
+func TestPressKeysSendsBreaks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := it100test.New()
+		c, _ := start(t, sim)
+		sim.ClearReceived()
+
+		if err := c.PressKeys(t.Context(), "*1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []protocol.Message{
+			protocol.KeyPressed{Key: '*'}, protocol.KeyPressed{Key: '^'},
+			protocol.KeyPressed{Key: '1'}, protocol.KeyPressed{Key: '^'},
+		}
+		if got := sim.Received(); !slices.Equal(got, want) {
+			t.Errorf("sent %v, want %v", got, want)
+		}
+
+		if err := c.PressKeys(t.Context(), "1x"); err == nil {
+			t.Error("PressKeys accepted an invalid key")
+		}
+
+		sim.ClearReceived()
+		start := time.Now()
+		if err := c.LongPress(t.Context(), it100.KeyFire); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d != it100.LongPressDuration {
+			t.Errorf("held for %v, want %v", d, it100.LongPressDuration)
+		}
+		if got := len(sim.Received()); got != 2 {
+			t.Errorf("long press sent %d messages, want 2", got)
+		}
+	})
+}
+
+func TestAccessCodePadding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := it100test.New()
+		c, _ := start(t, sim)
+		ctx := t.Context()
+
+		for _, code := range []string{"123", "12345", "1234567", "12a4"} {
+			if err := c.Disarm(ctx, 1, code); err == nil {
+				t.Errorf("Disarm accepted code %q", code)
+			}
+		}
+		sim.ClearReceived()
+		if err := c.ArmWithCode(ctx, 1, "1234"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Disarm(ctx, 1, "123456"); err != nil {
+			t.Fatal(err)
+		}
+		want := []protocol.Message{
+			protocol.PartitionArmWithCode{Partition: 1, AccessCode: "123400"},
+			protocol.PartitionDisarm{Partition: 1, AccessCode: "123456"},
+		}
+		if got := sim.Received(); !slices.Equal(got, want) {
+			t.Errorf("sent %v, want %v", got, want)
 		}
 	})
 }

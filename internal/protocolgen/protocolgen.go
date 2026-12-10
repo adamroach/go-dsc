@@ -14,7 +14,7 @@ import (
 // Field is one data field of a message.
 type Field struct {
 	Name   string
-	Kind   string // "d", "s", "b", "c", "t", "l" or "time"
+	Kind   string // "d", "temp", "b", "c", "t", "l" or "time"
 	Width  int    // characters; -1 for "t*" (rest of frame)
 	GoType string // named type for "d" fields, such as "ArmMode"; empty for plain int
 	Secret bool
@@ -96,9 +96,11 @@ func parseField(tok string) (Field, error) {
 	switch {
 	case kind == "time":
 		f.Kind, f.Width = "time", 10
+	case kind == "temp":
+		f.Kind, f.Width = "temp", 3
 	case kind == "t*":
 		f.Kind, f.Width = "t", -1
-	case len(kind) >= 2 && strings.ContainsRune("dsbctl", rune(kind[0])):
+	case len(kind) >= 2 && strings.ContainsRune("dbctl", rune(kind[0])):
 		n, err := strconv.Atoi(kind[1:])
 		if err != nil || n < 1 || n > 9 {
 			return f, fmt.Errorf("bad width in %q", kind)
@@ -111,10 +113,6 @@ func parseField(tok string) (Field, error) {
 	case "b", "c":
 		if f.Width != 1 {
 			return f, fmt.Errorf("kind %s must have width 1", f.Kind)
-		}
-	case "s":
-		if f.Width < 2 {
-			return f, fmt.Errorf("signed fields need width 2 or more")
 		}
 	}
 	if f.GoType != "" && f.Kind != "d" {
@@ -130,7 +128,7 @@ func (f Field) goType() string {
 			return f.GoType
 		}
 		return "int"
-	case "s":
+	case "temp":
 		return "int"
 	case "b":
 		return "bool"
@@ -281,8 +279,8 @@ func encodeStmt(f Field) string {
 			v = "int(" + v + ")"
 		}
 		return fmt.Sprintf("w.digits(%s, %d, %q)", v, f.Width, f.Name)
-	case "s":
-		return fmt.Sprintf("w.signed(%s, %d, %q)", v, f.Width, f.Name)
+	case "temp":
+		return fmt.Sprintf("w.temperature(%s, %q)", v, f.Name)
 	case "b":
 		return fmt.Sprintf("w.boolean(%s)", v)
 	case "c":
@@ -309,8 +307,8 @@ func decodeStmt(f Field) string {
 			call = f.GoType + "(" + call + ")"
 		}
 		return lhs + " = " + call
-	case "s":
-		return fmt.Sprintf("%s = r.signed(%d, %q)", lhs, f.Width, f.Name)
+	case "temp":
+		return fmt.Sprintf("%s = r.temperature(%q)", lhs, f.Name)
 	case "b":
 		return fmt.Sprintf("%s = r.boolean(%q)", lhs, f.Name)
 	case "c":
@@ -339,7 +337,7 @@ func logAttr(f Field) string {
 			return fmt.Sprintf("slog.String(%q, %s.String())", f.Name, v)
 		}
 		return fmt.Sprintf("slog.Int(%q, %s)", f.Name, v)
-	case "s":
+	case "temp":
 		return fmt.Sprintf("slog.Int(%q, %s)", f.Name, v)
 	case "b":
 		return fmt.Sprintf("slog.Bool(%q, %s)", f.Name, v)

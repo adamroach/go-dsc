@@ -35,7 +35,7 @@ fuzz: ## Fuzz the protocol decoder: make fuzz FUZZTIME=5m
 
 .PHONY: test
 test: ## Run tests with the race detector (also checks generated code is current)
-	$(GO) test -race $(PKGS)
+	$(GO) test -race -timeout 2m $(PKGS)
 
 .PHONY: cover
 cover: ## Run tests and write coverage to coverage.out

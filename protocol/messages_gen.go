@@ -103,6 +103,8 @@ const (
 	CodeTroubleLEDOff                   Code = 841 // Trouble Status Restore (LED Off)
 	CodeFireTroubleAlarm                Code = 842 // Fire Trouble Alarm
 	CodeFireTroubleAlarmRestore         Code = 843 // Fire Trouble Alarm Restored
+	CodeKeybusFault                     Code = 896 // Keybus Fault
+	CodeKeybusFaultRestore              Code = 897 // Keybus Fault Restore
 	CodeCodeRequired                    Code = 900 // Code Required
 	CodeLCDUpdate                       Code = 901 // LCD Update
 	CodeLCDCursor                       Code = 902 // LCD Cursor
@@ -209,6 +211,8 @@ var knownCodes = []Code{
 	CodeTroubleLEDOff,
 	CodeFireTroubleAlarm,
 	CodeFireTroubleAlarmRestore,
+	CodeKeybusFault,
+	CodeKeybusFaultRestore,
 	CodeCodeRequired,
 	CodeLCDUpdate,
 	CodeLCDCursor,
@@ -315,6 +319,8 @@ var codeNames = map[Code]string{
 	CodeTroubleLEDOff:                   "TroubleLEDOff",
 	CodeFireTroubleAlarm:                "FireTroubleAlarm",
 	CodeFireTroubleAlarmRestore:         "FireTroubleAlarmRestore",
+	CodeKeybusFault:                     "KeybusFault",
+	CodeKeybusFaultRestore:              "KeybusFaultRestore",
 	CodeCodeRequired:                    "CodeRequired",
 	CodeLCDUpdate:                       "LCDUpdate",
 	CodeLCDCursor:                       "LCDCursor",
@@ -421,6 +427,8 @@ var codeTitles = map[Code]string{
 	CodeTroubleLEDOff:                   "Trouble Status Restore (LED Off)",
 	CodeFireTroubleAlarm:                "Fire Trouble Alarm",
 	CodeFireTroubleAlarmRestore:         "Fire Trouble Alarm Restored",
+	CodeKeybusFault:                     "Keybus Fault",
+	CodeKeybusFaultRestore:              "Keybus Fault Restore",
 	CodeCodeRequired:                    "Code Required",
 	CodeLCDUpdate:                       "LCD Update",
 	CodeLCDCursor:                       "LCD Cursor",
@@ -961,10 +969,10 @@ func (m GetTemperatureSetPoint) LogValue() slog.Value {
 }
 
 // TemperatureChange is message 096 (Temperature Change), sent from the application to the IT-100.
-// Changes a thermostat set point. Type is '+', '-' or '='; Mode is 'C' (cool) or 'H' (heat).
+// Changes a thermostat set point held in the IT-100 (send GetTemperatureSetPoint first, SaveTemperatureSetting after). SetPoint is 'C' (cool) or 'H' (heat); Mode is '+' (up 1 degree), '-' (down 1 degree) or '=' (set to Temperature).
 type TemperatureChange struct {
 	Thermostat  int
-	Type        byte
+	SetPoint    byte
 	Mode        byte
 	Temperature int
 }
@@ -976,15 +984,15 @@ func (TemperatureChange) Code() Code { return CodeTemperatureChange }
 func (m TemperatureChange) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Thermostat, 1, "Thermostat")
-	w.char(m.Type, "Type")
+	w.char(m.SetPoint, "SetPoint")
 	w.char(m.Mode, "Mode")
-	w.digits(m.Temperature, 3, "Temperature")
+	w.temperature(m.Temperature, "Temperature")
 	return w.result(CodeTemperatureChange)
 }
 
 // String formats the message for humans. Secrets are redacted.
 func (m TemperatureChange) String() string {
-	return fmt.Sprintf("TemperatureChange{Thermostat:%v Type:%q Mode:%q Temperature:%v}", m.Thermostat, m.Type, m.Mode, m.Temperature)
+	return fmt.Sprintf("TemperatureChange{Thermostat:%v SetPoint:%q Mode:%q Temperature:%v}", m.Thermostat, m.SetPoint, m.Mode, m.Temperature)
 }
 
 // LogValue formats the message for log/slog. Secrets are redacted.
@@ -993,7 +1001,7 @@ func (m TemperatureChange) LogValue() slog.Value {
 		slog.String("type", "TemperatureChange"),
 		slog.Int("code", 96),
 		slog.Int("Thermostat", m.Thermostat),
-		slog.String("Type", string(rune(m.Type))),
+		slog.String("SetPoint", string(rune(m.SetPoint))),
 		slog.String("Mode", string(rune(m.Mode))),
 		slog.Int("Temperature", m.Temperature),
 	)
@@ -1030,8 +1038,9 @@ func (m SaveTemperatureSetting) LogValue() slog.Value {
 }
 
 // CodeSend is message 200 (Code Send), sent from the application to the IT-100.
-// Answers a CodeRequired (900) with an access code.
+// Answers a CodeRequired (900) for Partition with an access code of the length it asked for.
 type CodeSend struct {
+	Partition  int
 	AccessCode string
 }
 
@@ -1041,13 +1050,14 @@ func (CodeSend) Code() Code { return CodeCodeSend }
 // AppendData appends the message's data field to dst.
 func (m CodeSend) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
+	w.digits(m.Partition, 1, "Partition")
 	w.rest(m.AccessCode, "AccessCode")
 	return w.result(CodeCodeSend)
 }
 
 // String formats the message for humans. Secrets are redacted.
 func (m CodeSend) String() string {
-	return "CodeSend{AccessCode:<redacted>}"
+	return fmt.Sprintf("CodeSend{Partition:%v AccessCode:<redacted>}", m.Partition)
 }
 
 // LogValue formats the message for log/slog. Secrets are redacted.
@@ -1055,6 +1065,7 @@ func (m CodeSend) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("type", "CodeSend"),
 		slog.Int("code", 200),
+		slog.Int("Partition", m.Partition),
 		slog.String("AccessCode", "<redacted>"),
 	)
 }
@@ -1113,9 +1124,9 @@ func (CommandError) LogValue() slog.Value {
 }
 
 // SystemError is message 502 (System Error), sent from the IT-100 to the application.
-// Reports an IT-100 or panel error.
+// Reports that the IT-100 rejected a command.
 type SystemError struct {
-	Error int
+	Error SystemErrorCode
 }
 
 // Code returns CodeSystemError.
@@ -1124,7 +1135,7 @@ func (SystemError) Code() Code { return CodeSystemError }
 // AppendData appends the message's data field to dst.
 func (m SystemError) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
-	w.digits(m.Error, 3, "Error")
+	w.digits(int(m.Error), 3, "Error")
 	return w.result(CodeSystemError)
 }
 
@@ -1138,7 +1149,7 @@ func (m SystemError) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("type", "SystemError"),
 		slog.Int("code", 502),
-		slog.Int("Error", m.Error),
+		slog.String("Error", m.Error.String()),
 	)
 }
 
@@ -1173,25 +1184,32 @@ func (m TimeDateBroadcast) LogValue() slog.Value {
 }
 
 // RingDetected is message 560 (Ring Detected), sent from the IT-100 to the application.
-// Reports a ring on the telephone line.
-type RingDetected struct{}
+// Reports a ring on the telephone line (needs an Escort 5580TC module).
+type RingDetected struct {
+	Time PanelTime
+}
 
 // Code returns CodeRingDetected.
 func (RingDetected) Code() Code { return CodeRingDetected }
 
 // AppendData appends the message's data field to dst.
-func (RingDetected) AppendData(dst []byte) ([]byte, error) { return dst, nil }
+func (m RingDetected) AppendData(dst []byte) ([]byte, error) {
+	w := fieldWriter{buf: dst}
+	w.time(m.Time, "Time")
+	return w.result(CodeRingDetected)
+}
 
 // String formats the message for humans. Secrets are redacted.
-func (RingDetected) String() string {
-	return "RingDetected{}"
+func (m RingDetected) String() string {
+	return fmt.Sprintf("RingDetected{Time:%v}", m.Time)
 }
 
 // LogValue formats the message for log/slog. Secrets are redacted.
-func (RingDetected) LogValue() slog.Value {
+func (m RingDetected) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("type", "RingDetected"),
 		slog.Int("code", 560),
+		slog.String("Time", m.Time.String()),
 	)
 }
 
@@ -1209,7 +1227,7 @@ func (IndoorTemperatureBroadcast) Code() Code { return CodeIndoorTemperatureBroa
 func (m IndoorTemperatureBroadcast) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Thermostat, 1, "Thermostat")
-	w.signed(m.Temperature, 3, "Temperature")
+	w.temperature(m.Temperature, "Temperature")
 	return w.result(CodeIndoorTemperatureBroadcast)
 }
 
@@ -1242,7 +1260,7 @@ func (OutdoorTemperatureBroadcast) Code() Code { return CodeOutdoorTemperatureBr
 func (m OutdoorTemperatureBroadcast) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Thermostat, 1, "Thermostat")
-	w.signed(m.Temperature, 3, "Temperature")
+	w.temperature(m.Temperature, "Temperature")
 	return w.result(CodeOutdoorTemperatureBroadcast)
 }
 
@@ -1276,8 +1294,8 @@ func (ThermostatSetPoints) Code() Code { return CodeThermostatSetPoints }
 func (m ThermostatSetPoints) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Thermostat, 1, "Thermostat")
-	w.digits(m.Cool, 3, "Cool")
-	w.digits(m.Heat, 3, "Heat")
+	w.temperature(m.Cool, "Cool")
+	w.temperature(m.Heat, "Heat")
 	return w.result(CodeThermostatSetPoints)
 }
 
@@ -3089,6 +3107,52 @@ func (FireTroubleAlarmRestore) LogValue() slog.Value {
 	)
 }
 
+// KeybusFault is message 896 (Keybus Fault), sent from the IT-100 to the application.
+// Reports a fault on the Keybus between the IT-100 and the panel.
+type KeybusFault struct{}
+
+// Code returns CodeKeybusFault.
+func (KeybusFault) Code() Code { return CodeKeybusFault }
+
+// AppendData appends the message's data field to dst.
+func (KeybusFault) AppendData(dst []byte) ([]byte, error) { return dst, nil }
+
+// String formats the message for humans. Secrets are redacted.
+func (KeybusFault) String() string {
+	return "KeybusFault{}"
+}
+
+// LogValue formats the message for log/slog. Secrets are redacted.
+func (KeybusFault) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("type", "KeybusFault"),
+		slog.Int("code", 896),
+	)
+}
+
+// KeybusFaultRestore is message 897 (Keybus Fault Restore), sent from the IT-100 to the application.
+// Reports that the Keybus fault has been restored. Sent in every status report when there is no fault.
+type KeybusFaultRestore struct{}
+
+// Code returns CodeKeybusFaultRestore.
+func (KeybusFaultRestore) Code() Code { return CodeKeybusFaultRestore }
+
+// AppendData appends the message's data field to dst.
+func (KeybusFaultRestore) AppendData(dst []byte) ([]byte, error) { return dst, nil }
+
+// String formats the message for humans. Secrets are redacted.
+func (KeybusFaultRestore) String() string {
+	return "KeybusFaultRestore{}"
+}
+
+// LogValue formats the message for log/slog. Secrets are redacted.
+func (KeybusFaultRestore) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("type", "KeybusFaultRestore"),
+		slog.Int("code", 897),
+	)
+}
+
 // CodeRequired is message 900 (Code Required), sent from the IT-100 to the application.
 // Asks for an access code of Length digits for Partition; answer with CodeSend.
 type CodeRequired struct {
@@ -3454,9 +3518,9 @@ func decodeData(code Code, data string) (Message, error) {
 	case CodeTemperatureChange:
 		var m TemperatureChange
 		m.Thermostat = r.digits(1, "Thermostat")
-		m.Type = r.char("Type")
+		m.SetPoint = r.char("SetPoint")
 		m.Mode = r.char("Mode")
-		m.Temperature = r.digits(3, "Temperature")
+		m.Temperature = r.temperature("Temperature")
 		return m, r.done(code)
 	case CodeSaveTemperatureSetting:
 		var m SaveTemperatureSetting
@@ -3464,6 +3528,7 @@ func decodeData(code Code, data string) (Message, error) {
 		return m, r.done(code)
 	case CodeCodeSend:
 		var m CodeSend
+		m.Partition = r.digits(1, "Partition")
 		m.AccessCode = r.rest()
 		return m, r.done(code)
 	case CodeCommandAcknowledge:
@@ -3475,7 +3540,7 @@ func decodeData(code Code, data string) (Message, error) {
 		return m, r.done(code)
 	case CodeSystemError:
 		var m SystemError
-		m.Error = r.digits(3, "Error")
+		m.Error = SystemErrorCode(r.digits(3, "Error"))
 		return m, r.done(code)
 	case CodeTimeDateBroadcast:
 		var m TimeDateBroadcast
@@ -3483,22 +3548,23 @@ func decodeData(code Code, data string) (Message, error) {
 		return m, r.done(code)
 	case CodeRingDetected:
 		var m RingDetected
+		m.Time = r.time("Time")
 		return m, r.done(code)
 	case CodeIndoorTemperatureBroadcast:
 		var m IndoorTemperatureBroadcast
 		m.Thermostat = r.digits(1, "Thermostat")
-		m.Temperature = r.signed(3, "Temperature")
+		m.Temperature = r.temperature("Temperature")
 		return m, r.done(code)
 	case CodeOutdoorTemperatureBroadcast:
 		var m OutdoorTemperatureBroadcast
 		m.Thermostat = r.digits(1, "Thermostat")
-		m.Temperature = r.signed(3, "Temperature")
+		m.Temperature = r.temperature("Temperature")
 		return m, r.done(code)
 	case CodeThermostatSetPoints:
 		var m ThermostatSetPoints
 		m.Thermostat = r.digits(1, "Thermostat")
-		m.Cool = r.digits(3, "Cool")
-		m.Heat = r.digits(3, "Heat")
+		m.Cool = r.temperature("Cool")
+		m.Heat = r.temperature("Heat")
 		return m, r.done(code)
 	case CodeBroadcastLabel:
 		var m BroadcastLabel
@@ -3741,6 +3807,12 @@ func decodeData(code Code, data string) (Message, error) {
 		return m, r.done(code)
 	case CodeFireTroubleAlarmRestore:
 		var m FireTroubleAlarmRestore
+		return m, r.done(code)
+	case CodeKeybusFault:
+		var m KeybusFault
+		return m, r.done(code)
+	case CodeKeybusFaultRestore:
+		var m KeybusFaultRestore
 		return m, r.done(code)
 	case CodeCodeRequired:
 		var m CodeRequired

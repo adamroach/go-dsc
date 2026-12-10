@@ -9,23 +9,39 @@ import (
 	"time"
 )
 
-// Golden frames. Checksums were computed by hand from the IT-100 rule (sum of
-// bytes mod 256, uppercase hex), so these also pin the checksum algorithm.
+// Golden frames. Those marked "manual" are worked examples from the IT-100
+// Developer's Guide (docs/it-100-user-manual-en.pdf); those marked "panel"
+// were captured from a real IT-100; the rest have hand-computed checksums.
 var golden = []struct {
 	frame string
 	msg   Message
 }{
-	{"00090", Poll{}},
-	{"00191", StatusRequest{}},
+	{"00090", Poll{}}, // manual
+	{"50000025", CommandAcknowledge{Command: CodePoll}},                                          // manual
+	{"0581CE", VirtualKeypadControl{Enable: true}},                                               // manual
+	{"070*C1", KeyPressed{Key: '*'}},                                                             // manual
+	{"070^F5", KeyPressed{Key: '^'}},                                                             // manual
+	{"0701C8", KeyPressed{Key: '1'}},                                                             // manual
+	{"070#BA", KeyPressed{Key: '#'}},                                                             // manual
+	{"02012F5", CommandOutputControl{Partition: 1, Output: 2}},                                   // manual
+	{"6501CC", PartitionReady{Partition: 1}},                                                     // manual
+	{"6543D2", PartitionInAlarm{Partition: 3}},                                                   // manual
+	{"0311C5", PartitionArmStay{Partition: 1}},                                                   // manual
+	{"90014FE", CodeRequired{Partition: 1, Length: 4}},                                           // manual
+	{"200112348D", CodeSend{Partition: 1, AccessCode: "1234"}},                                   // manual
+	{"0951CF", GetTemperatureSetPoint{Thermostat: 1}},                                            // manual
+	{"0971D1", SaveTemperatureSetting{Thermostat: 1}},                                            // manual
+	{"0961C=025E7", TemperatureChange{Thermostat: 1, SetPoint: 'C', Mode: '=', Temperature: 25}}, // manual
+	{"0961H=015EB", TemperatureChange{Thermostat: 1, SetPoint: 'H', Mode: '=', Temperature: 15}}, // manual; the manual prints a lowercase h, but its checksum is for H
+	{"908010102C5", SoftwareVersion{Version: "010102"}},                                          // panel
+	{"897A8", KeybusFaultRestore{}},                                                              // panel
 	{"60900130", ZoneOpen{Zone: 1}},
 	{"65211FF", PartitionArmed{Partition: 1, Mode: ArmedStay}},
-	{"040112348F", PartitionDisarm{Partition: 1, AccessCode: "1234"}},
-	{"50004029", CommandAcknowledge{Command: CodePartitionDisarm}},
+	{"0401123400EF", PartitionDisarm{Partition: 1, AccessCode: "123400"}},
 	{"90100002Hi3D", LCDUpdate{Line: 0, Column: 0, Text: "Hi"}},
-	{"5611-055F", IndoorTemperatureBroadcast{Thermostat: 1, Temperature: -5}},
+	{"561113364", IndoorTemperatureBroadcast{Thermostat: 1, Temperature: -5}},
 	{"010152412102689", SetTimeAndDate{Time: PanelTime{Year: 2026, Month: 12, Day: 10, Hour: 15, Minute: 24}}},
-	{"070*C1", KeyPressed{Key: '*'}},
-	{"200123456C7", CodeSend{AccessCode: "123456"}},
+	{"560152412102693", RingDetected{Time: PanelTime{Year: 2026, Month: 12, Day: 10, Hour: 15, Minute: 24}}},
 	{"999xyz16", Raw{Command: 999, Data: "xyz"}},
 }
 
@@ -102,11 +118,12 @@ func TestEncodeErrors(t *testing.T) {
 	for _, m := range []Message{
 		ZoneOpen{Zone: 1000},
 		ZoneOpen{Zone: -1},
-		IndoorTemperatureBroadcast{Temperature: -100},
+		IndoorTemperatureBroadcast{Temperature: -128},
+		ThermostatSetPoints{Cool: 128},
 		SoftwareVersion{Version: "12345"}, // fixed width 6
 		LCDUpdate{Text: strings.Repeat("x", 100)},
 		KeyPressed{Key: '\n'},
-		CodeSend{AccessCode: "12\r34"},
+		CodeSend{Partition: 1, AccessCode: "12\r34"},
 		SetTimeAndDate{Time: PanelTime{Year: 1999}},
 		Raw{Command: 1000},
 	} {
@@ -129,7 +146,7 @@ func TestSecretsRedacted(t *testing.T) {
 	for _, m := range []Message{
 		PartitionDisarm{Partition: 1, AccessCode: code},
 		PartitionArmWithCode{Partition: 1, AccessCode: code},
-		CodeSend{AccessCode: code},
+		CodeSend{Partition: 1, AccessCode: code},
 		Raw{Command: 123, Data: code},
 	} {
 		var logs strings.Builder

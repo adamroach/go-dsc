@@ -30,6 +30,9 @@ import (
 // DefaultAccessCode is the code a new Sim accepts.
 const DefaultAccessCode = "1234"
 
+// FirmwareVersion is the version a Sim reports.
+const FirmwareVersion = "010102"
+
 // Sim is a simulated IT-100 with one partition. The zero value is not
 // usable; call New.
 type Sim struct {
@@ -183,7 +186,7 @@ func (ss *session) handle(m protocol.Message) error {
 	case protocol.PartitionArmNoEntryDelay:
 		replies = s.armLocked(m.Partition, protocol.ArmedZeroEntryAway)
 	case protocol.PartitionArmWithCode:
-		if m.AccessCode != s.accessCode {
+		if !s.codeOKLocked(m.AccessCode) {
 			replies = []protocol.Message{protocol.InvalidAccessCode{Partition: m.Partition}}
 		} else {
 			replies = s.armLocked(m.Partition, protocol.ArmedAway)
@@ -192,7 +195,7 @@ func (ss *session) handle(m protocol.Message) error {
 		switch {
 		case m.Partition != 1:
 			replies = []protocol.Message{protocol.FunctionNotAvailable{Partition: m.Partition}}
-		case m.AccessCode != s.accessCode:
+		case !s.codeOKLocked(m.AccessCode):
 			replies = []protocol.Message{protocol.InvalidAccessCode{Partition: m.Partition}}
 		default:
 			s.armed = false
@@ -213,6 +216,12 @@ func (ss *session) handle(m protocol.Message) error {
 	return nil
 }
 
+// codeOKLocked reports whether code matches the access code. Arm and disarm
+// commands carry 6 digits, with 4-digit codes padded with "00".
+func (s *Sim) codeOKLocked(code string) bool {
+	return code == s.accessCode || (len(s.accessCode) == 4 && code == s.accessCode+"00")
+}
+
 func (s *Sim) readinessLocked() protocol.Message {
 	if len(s.openZones) > 0 {
 		return protocol.PartitionNotReady{Partition: 1}
@@ -220,15 +229,25 @@ func (s *Sim) readinessLocked() protocol.Message {
 	return protocol.PartitionReady{Partition: 1}
 }
 
+// statusLocked answers StatusRequest in the order a real IT-100 does:
+// version, keybus status, partition status, trouble LEDs, then all 64 zones.
 func (s *Sim) statusLocked() []protocol.Message {
-	var out []protocol.Message
-	for _, z := range slices.Sorted(maps.Keys(s.openZones)) {
-		out = append(out, protocol.ZoneOpen{Zone: z})
+	out := []protocol.Message{
+		protocol.SoftwareVersion{Version: FirmwareVersion},
+		protocol.KeybusFaultRestore{},
 	}
 	if s.armed {
 		out = append(out, protocol.PartitionArmed{Partition: 1, Mode: s.armMode})
 	} else {
 		out = append(out, s.readinessLocked())
+	}
+	out = append(out, protocol.TroubleLEDOff{Partition: 1})
+	for z := 1; z <= 64; z++ {
+		if s.openZones[z] {
+			out = append(out, protocol.ZoneOpen{Zone: z})
+		} else {
+			out = append(out, protocol.ZoneRestored{Zone: z})
+		}
 	}
 	return out
 }

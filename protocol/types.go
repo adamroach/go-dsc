@@ -233,3 +233,42 @@ func (p PanelTime) Time(loc *time.Location) time.Time {
 func (p PanelTime) String() string {
 	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d", p.Year, p.Month, p.Day, p.Hour, p.Minute)
 }
+
+// SystemErrorCode is the reason in a SystemError (502).
+type SystemErrorCode int
+
+// System error codes, from appendix B of the IT-100 Developer's Guide.
+const (
+	ErrorKeybusBusy           SystemErrorCode = 17 // installer mode
+	ErrorPartitionOutOfRange  SystemErrorCode = 21
+	ErrorPartitionNotArmed    SystemErrorCode = 23
+	ErrorPartitionNotReady    SystemErrorCode = 24
+	ErrorCodeNotRequired      SystemErrorCode = 26
+	ErrorVirtualKeypadOff     SystemErrorCode = 28
+	ErrorInvalidParameter     SystemErrorCode = 29
+	ErrorKeypadBlanked        SystemErrorCode = 30
+	ErrorInThermostatMenu     SystemErrorCode = 31
+	ErrorNotInThermostatMenu  SystemErrorCode = 32
+	ErrorNoThermostatResponse SystemErrorCode = 33
+)
+
+var systemErrorText = map[SystemErrorCode]string{
+	ErrorKeybusBusy:           "keybus busy (installer mode)",
+	ErrorPartitionOutOfRange:  "partition out of range",
+	ErrorPartitionNotArmed:    "partition not armed",
+	ErrorPartitionNotReady:    "partition not ready to arm",
+	ErrorCodeNotRequired:      "user code not required",
+	ErrorVirtualKeypadOff:     "virtual keypad disabled",
+	ErrorInvalidParameter:     "invalid parameter",
+	ErrorKeypadBlanked:        "keypad does not come out of blank mode",
+	ErrorInThermostatMenu:     "already in thermostat menu",
+	ErrorNotInThermostatMenu:  "not in thermostat menu",
+	ErrorNoThermostatResponse: "no response from thermostat or Escort module",
+}
+
+func (e SystemErrorCode) String() string {
+	if s, ok := systemErrorText[e]; ok {
+		return fmt.Sprintf("%03d (%s)", int(e), s)
+	}
+	return fmt.Sprintf("%03d", int(e))
+}

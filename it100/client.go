@@ -459,7 +459,7 @@ func (c *Client) answerCodeRequired(ctx context.Context, m protocol.CodeRequired
 	if m.Length > 0 && m.Length < len(code) {
 		code = code[:m.Length]
 	}
-	if err := c.Send(ctx, protocol.CodeSend{AccessCode: code}); err != nil && ctx.Err() == nil {
+	if err := c.Send(ctx, protocol.CodeSend{Partition: m.Partition, AccessCode: code}); err != nil && ctx.Err() == nil {
 		c.o.logger.Warn("answering code request", "partition", m.Partition, "err", err)
 	}
 }

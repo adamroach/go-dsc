@@ -44,21 +44,16 @@ func (r *fieldReader) digits(n int, field string) int {
 	return v
 }
 
-func (r *fieldReader) signed(n int, field string) int {
-	s, ok := r.take(n, field)
-	if !ok {
+// temperature reads 3 digits holding a byte whose top bit is the sign
+// (sign and magnitude): 0-127 are themselves, 128-255 are -0 to -127.
+func (r *fieldReader) temperature(field string) int {
+	v := r.digits(3, field)
+	switch {
+	case v > 255:
+		r.fail("%s: %d is not a byte", field, v)
 		return 0
-	}
-	neg := s[0] == '-'
-	if neg {
-		s = s[1:]
-	}
-	v, ok := parseDigits(s)
-	if !ok {
-		r.fail("%s: %q is not a signed %d-character number", field, s, n)
-	}
-	if neg {
-		v = -v
+	case v >= 128:
+		return -(v - 128)
 	}
 	return v
 }
@@ -183,20 +178,18 @@ func (w *fieldWriter) digits(v, n int, field string) {
 	w.appendPadded(v, n)
 }
 
-func (w *fieldWriter) signed(v, n int, field string) {
+func (w *fieldWriter) temperature(v int, field string) {
 	if w.err != nil {
 		return
 	}
-	if v >= 0 {
-		w.digits(v, n, field)
-		return
+	switch {
+	case v < -127 || v > 127:
+		w.fail("%s: %d is outside -127 to 127", field, v)
+	case v < 0:
+		w.appendPadded(128-v, 3)
+	default:
+		w.appendPadded(v, 3)
 	}
-	if -v >= pow10(n-1) {
-		w.fail("%s: %d doesn't fit in %d characters", field, v, n)
-		return
-	}
-	w.buf = append(w.buf, '-')
-	w.appendPadded(-v, n-1)
 }
 
 func (w *fieldWriter) boolean(v bool) {
