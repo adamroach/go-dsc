@@ -27,6 +27,7 @@ import (
 	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // StateURI is the resource holding the full state.
@@ -85,6 +86,9 @@ func New(opts Options) *Server {
 		opts.Version = "dev"
 	}
 	s := &Server{opts: opts, view: opts.View, log: opts.Log}
+	// The SDK logs routine traffic (every resource notification) at info;
+	// keep only its warnings and errors.
+	sdkLog := logging.Slog(opts.Log.Named("sdk").WithOptions(zap.IncreaseLevel(zapcore.WarnLevel)))
 	text := instructions
 	if opts.Commands {
 		text += commandInstructions
@@ -92,7 +96,7 @@ func New(opts Options) *Server {
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "dscd", Title: "DSC alarm panel", Version: opts.Version},
 		&mcp.ServerOptions{
 			Instructions: text,
-			Logger:       logging.Slog(opts.Log.Named("sdk")),
+			Logger:       sdkLog,
 			// Subscriptions need no bookkeeping here: the SDK tracks who
 			// subscribed, and Run notifies them.
 			SubscribeHandler:   func(context.Context, *mcp.SubscribeRequest) error { return nil },
@@ -108,7 +112,7 @@ func New(opts Options) *Server {
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp },
 		&mcp.StreamableHTTPOptions{
 			SessionTimeout: 30 * time.Minute,
-			Logger:         logging.Slog(opts.Log.Named("sdk")),
+			Logger:         sdkLog,
 		})
 	s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(remoteHeader, clientAddr(r))
