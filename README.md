@@ -89,8 +89,9 @@ variable instead of the config file. dscd never logs them.
 
 - A dashboard showing partitions with arm and disarm controls, all zones
   with open and alarm status, troubles, the keypad with its display, and
-  recent activity. It works on phones, can show browser notifications, and
-  needs no internet access.
+  recent activity. It works on phones, can show browser notifications,
+  plays a quiet pop when a zone opens or closes (the speaker button mutes
+  it), and needs no internet access.
 - A JSON API under `/api/v1` (state, zones, partitions, keypad, activity,
   arm, disarm, keys, panic, outputs), and `/api/v1/events`, a Server-Sent
   Events stream of the state and every change after it. The routes are

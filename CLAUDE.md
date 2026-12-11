@@ -320,6 +320,11 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
       files it names exist.
     - Optional browser notifications. On phones, cards are reordered by
       urgency.
+    - A quiet pop on zone open (higher) and close (lower), synthesized
+      with Web Audio (`pop`). The speaker button mutes it; the choice is in
+      `localStorage` (`dscd.muted`). Browsers allow audio only after a
+      click or key press on the page (or for an installed PWA), so the
+      `AudioContext` is created on the first one.
   - Every URL in `web/` is relative (`api/v1/...`, not `/api/v1/...`), so
     the dashboard works behind a proxy prefix such as `/dsc/`.
     `TestDashboardPathsRelative` enforces it.

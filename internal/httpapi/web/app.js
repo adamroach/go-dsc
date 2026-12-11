@@ -17,6 +17,7 @@ const ui = {
   activityFilter: store.get("activityFilter", "all"),
   activityZone: null,
   notify: store.get("notify", false) && "Notification" in window && Notification.permission === "granted",
+  muted: store.get("muted", false),
   authRequired: false,
 };
 let source = null;
@@ -195,6 +196,8 @@ async function connect() {
   on("state", (s) => { ui.state = s; renderAll(); });
   on("zone", (z) => {
     if (!ui.state) return;
+    const old = ui.state.zones[z.number - 1];
+    if (old?.seen && old.open !== z.open) pop(z.open);
     ui.state.zones[z.number - 1] = z;
     renderZones(z.number);
     renderStatus();
@@ -232,6 +235,47 @@ function onActivity(a) {
   if (ui.notify && document.hidden && (a.severity === "alarm" || a.severity === "trouble")) {
     new Notification(a.severity === "alarm" ? "Alarm" : "Alarm panel trouble", { body: describe(a), tag: a.event, icon: "icon.svg" });
   }
+}
+
+// Sound: a short, quiet pop when a zone opens (higher) or closes (lower),
+// synthesized so there is no file to fetch. Browsers only allow audio after
+// the user has interacted with the page, so the context is created (or
+// resumed) on the first click or key press.
+
+let audio = null;
+function unlockAudio() {
+  if (ui.muted) return;
+  try {
+    audio ??= new AudioContext();
+    if (audio.state === "suspended") audio.resume();
+  } catch { /* no Web Audio */ }
+}
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, unlockAudio, { passive: true });
+
+function pop(open) {
+  if (ui.muted) return;
+  unlockAudio();
+  if (!audio) return;
+  if (audio.state === "running") { playPop(open); return; }
+  // A new context takes a moment to start. If the browser still blocks it,
+  // resume() settles only after a later click: too late for this pop.
+  const asked = performance.now();
+  audio.resume().then(() => { if (performance.now() - asked < 500) playPop(open); }, () => {});
+}
+
+function playPop(open) {
+  const t = audio.currentTime;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(open ? 880 : 520, t);
+  osc.frequency.exponentialRampToValueAtTime(open ? 440 : 260, t + 0.08);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.12, t + 0.005);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t);
+  osc.stop(t + 0.1);
 }
 
 // Rendering.
@@ -594,6 +638,21 @@ notifyBtn.addEventListener("click", async () => {
   store.set("notify", ui.notify);
   notifyBtn.setAttribute("aria-pressed", String(ui.notify));
   toast(ui.notify ? "You'll be notified of alarms and troubles while this tab is in the background" : "Notifications off");
+});
+
+const soundBtn = $("sound-btn");
+function renderSoundBtn() {
+  soundBtn.setAttribute("aria-pressed", String(!ui.muted));
+  soundBtn.title = ui.muted ? "Zone sounds muted (click to unmute)" : "Zone sounds on (click to mute)";
+  $("sound-on").hidden = ui.muted;
+  $("sound-off").hidden = !ui.muted;
+}
+renderSoundBtn();
+soundBtn.addEventListener("click", () => {
+  ui.muted = !ui.muted;
+  store.set("muted", ui.muted);
+  renderSoundBtn();
+  if (!ui.muted) { unlockAudio(); pop(true); }
 });
 
 // Keypad: keys go out one at a time, in order. Holding a key long-presses it.
