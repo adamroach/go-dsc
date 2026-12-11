@@ -297,6 +297,10 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
       it says so and points to `*2`.
     - Keypad with the LCD, LEDs, long-press, and function keys (always
       held). Panic buttons fire only after a 3s hold.
+    - A closed zone that was open recently gets a cyan tint (orange means
+      open). Its strength falls on a log-time scale, full until 1m and gone at
+      12h (`zoneRecency`). It uses `changed`, so it only covers changes since
+      dscd started.
     - Activity feed; clicking a zone filters it.
     - Optional browser notifications. On phones, cards are reordered by
       urgency.

@@ -383,6 +383,17 @@ function zoneStateText(z) {
   if (z.changed) parts.push(ago(z.changed));
   return parts.join(" · ");
 }
+// How recently a closed zone was open, from 1 (just now) to 0 (12 hours
+// ago). It falls by equal steps for each multiple of time (log scale), so
+// 1 minute, 5 minutes, 1 hour and 6 hours all look different.
+const RECENT_FULL_S = 60, RECENT_GONE_S = 12 * 3600;
+function zoneRecency(z) {
+  if (!z.seen || z.open || !z.changed) return 0;
+  const s = (Date.now() - Date.parse(z.changed)) / 1000;
+  if (!(s < RECENT_GONE_S)) return 0;
+  const u = Math.log(Math.max(s, RECENT_FULL_S) / RECENT_FULL_S) / Math.log(RECENT_GONE_S / RECENT_FULL_S);
+  return (1 - u) ** 0.85;
+}
 const needsAttention = (z) => z.alarm || z.tamper || z.fault || z.low_battery;
 
 function visibleZones() {
@@ -410,8 +421,10 @@ function renderZones(flashNumber) {
     const icons = [];
     if (z.low_battery) icons.push(icon("battery", "battery"));
     if (z.tamper) icons.push(icon("tamper"));
+    const cls = zoneClass(z);
+    const recent = cls === "" ? zoneRecency(z) : 0;
     const tile = h("button", {
-      class: `zone ${zoneClass(z)}${z.named ? "" : " compact"}${z.number === flashNumber ? " flash" : ""}`, type: "button",
+      class: `zone ${cls}${recent > 0 ? " z-recent" : ""}${recent > 0.45 ? " z-recent-strong" : ""}${z.named ? "" : " compact"}${z.number === flashNumber ? " flash" : ""}`, type: "button",
       "aria-pressed": String(ui.activityZone === z.number),
       title: `Zone ${z.number}: ${zoneStateText(z)}${z.low_battery ? " · battery low" : ""}. Click to filter activity.`,
       onclick: () => { ui.activityZone = ui.activityZone === z.number ? null : z.number; renderZones(); renderActivity(); },
@@ -420,6 +433,8 @@ function renderZones(flashNumber) {
       z.named ? h("span", { class: "zone-name" }, z.name) : null,
       h("span", { class: "zone-state" }, zoneStateText(z)),
       icons.length ? h("span", { class: "zone-icons" }, icons) : null);
+    // Through the CSSOM, which the CSP allows (a style attribute it doesn't).
+    if (recent > 0) tile.style.setProperty("--r", recent.toFixed(3));
     return tile;
   }));
 

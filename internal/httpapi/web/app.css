@@ -17,6 +17,7 @@
   --trouble: #a84a00;  --trouble-bg: #fff0e3;
   --delay: #7a4fd0;    --delay-bg: #f1ebfd;
   --idle: #6b7380;     --idle-bg: #eef0f3;
+  --recent: #0b8fa8;
 
   --radius: 12px;
   --radius-sm: 8px;
@@ -47,6 +48,7 @@
     --trouble: #f29a4a;  --trouble-bg: #33200f;
     --delay: #b496ff;    --delay-bg: #251c3d;
     --idle: #8b94a0;     --idle-bg: #22262d;
+    --recent: #2cc6d8;
   }
 }
 
@@ -236,6 +238,17 @@ details[open] .chevron { transform: rotate(180deg); }
 .zone.z-alarm .zone-state { color: var(--alarm); font-weight: 700; }
 .zone.z-trouble { background: var(--trouble-bg); border-color: color-mix(in srgb, var(--trouble) 45%, transparent); }
 .zone.z-trouble .zone-state { color: var(--trouble); font-weight: 600; }
+/* Closed, but open recently: a cyan tint whose strength --r (0..1) app.js
+   sets from how long ago, fading out over 12 hours. */
+.zone.z-recent {
+  background: color-mix(in srgb, var(--recent) calc(var(--r) * 40%), var(--surface-2));
+  border-color: color-mix(in srgb, var(--recent) calc(var(--r) * 85%), var(--border));
+}
+.zone.z-recent .zone-num {
+  background: color-mix(in srgb, var(--recent) calc(var(--r) * 100%), var(--surface));
+  color: color-mix(in srgb, var(--recent) calc(var(--r) * 100%), var(--muted));
+}
+.zone.z-recent-strong .zone-num { color: #fff; }
 .zone.z-unseen { opacity: .55; }
 .zone.z-unseen .zone-state { font-style: italic; }
 .zone-icons .battery { color: var(--trouble); }
