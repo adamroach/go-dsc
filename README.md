@@ -112,6 +112,21 @@ ProxyPassReverse /alarm/ http://127.0.0.1:8080/
 
 Protect it with the proxy's own authentication, `http.token`, or both: the
 dashboard can arm the system, press keypad keys and raise panic alarms.
+With proxy authentication, leave the icons and the manifest public:
+browsers fetch them without the login when installing the app (below), and
+otherwise show a generic letter in place of the icon:
+
+```apache
+<Location /alarm/>
+  AuthType Basic
+  AuthName "Alarm panel"
+  AuthUserFile /etc/apache2/passwd
+  Require valid-user
+</Location>
+<LocationMatch "^/alarm/(icon[^/]*\.(png|svg)|apple-touch-icon\.png|manifest\.webmanifest)$">
+  Require all granted
+</LocationMatch>
+```
 
 #### Installing the dashboard as an app
 
