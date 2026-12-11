@@ -28,9 +28,7 @@ PowerSeries alarm panels.
 
 ## Architecture
 
-The full approved plan is in
-`~/.claude/plans/replicated-imagining-lollipop-of-9d481e50-a809-4007-904d-f6c0ecfc2e04.md`.
-In summary:
+The original plan (all its steps are done) is summarized here:
 
 | Path | Visibility | Role |
 |---|---|---|
@@ -48,6 +46,7 @@ In summary:
 | `internal/httpapi/` | internal | REST + SSE on stdlib `ServeMux`; embedded web dashboard. |
 | `internal/grpcapi/` | internal | gRPC `PanelService`. |
 | `internal/mqttbridge/` | internal | `eclipse/paho.golang` autopaho; optional Home Assistant discovery. |
+| `internal/mcpapi/` | internal | MCP (Streamable HTTP) at `/mcp` on the HTTP listener, via `modelcontextprotocol/go-sdk`. |
 | `cmd/dscd/` | binary | Daemon (Cobra). |
 | `cmd/dsc/` | binary | CLI client over gRPC (Cobra). |
 | `cmd/it100sim/` | binary | Simulator over TCP for development without hardware. |
@@ -382,6 +381,32 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
   - Config reload renames reach MQTT (and SSE/gRPC): `Reload` publishes
     a message-less event carrying the rename changes.
   - Tests use an in-process mochi-mqtt broker (test-only dependency).
+- `internal/mcpapi`: MCP for AI assistants, built on the official
+  `github.com/modelcontextprotocol/go-sdk`.
+  - Mounting: httpapi mounts `Handler()` at `/mcp` (`httpapi.Options.MCP`)
+    behind `authed`, so it shares the listener, TLS and `http.token`.
+  - Config: `mcp.enabled` needs `http.listen`. Changing `mcp.*` needs a
+    restart.
+  - Tools: read tools always. `arm`/`disarm`/`trigger_output` only with
+    `mcp.commands`. **Panic and keypad keys are never exposed** (a design
+    decision: keys reach installer programming).
+  - Outputs reuse `view`'s JSON model. Output schemas come from
+    `jsonschema.For` with `schemaOptions`, because the SDK validates
+    structured output and `eventbus.Severity` is an int that marshals as
+    a string. Add any new such type there.
+  - Errors: a handler's error becomes a tool error (`IsError`) that the
+    model sees. A `view.Error` message reads well as one.
+  - `arm`/`disarm` use `view.Service.ArmAndWait`/`DisarmAndWait`, which
+    subscribe before sending and return the panel's outcome. A refusal
+    (wrong code, fail to arm) is a `Rejected` error.
+  - Audit caller: "mcp <client name> from <addr>". The address travels
+    in the `X-Dscd-Remote-Addr` header, which `Handler` overwrites on
+    every request.
+  - The resource `dsc://state` is the full State. `Run` watches view and
+    calls `ResourceUpdated` at most once a second.
+  - The SDK's DNS-rebinding protection rejects loopback connections with
+    a non-loopback Host, so proxies must not preserve Host.
+  - Tests drive it with the SDK's client over a real `httptest` server.
 - `cmd/dscd`: `serve` (SIGHUP reloads; `--listen`, `--grpc-listen`),
   `config validate`, `config print` (redacted YAML), `version`.
 - `cmd/it100sim`: `it100test.Sim` over TCP (default `127.0.0.1:53282`).

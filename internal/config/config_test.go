@@ -197,6 +197,9 @@ func TestHTTP(t *testing.T) {
 		{`grpc: {listen: "0.0.0.0:53281"}`, "grpc.token is required"},
 		{`grpc: {listen: "0.0.0.0:53281", token: "0123456789abcdef"}`, ""},
 		{`http: {cert_file: /x}`, "http.cert_file and key_file"},
+		{"mcp: {enabled: true}", ""},
+		{"mcp: {enabled: true, commands: true}", ""},
+		{"http: {listen: \"\"}\nmcp: {enabled: true}", "mcp.enabled needs http.listen"},
 	} {
 		_, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\n"+tc.yaml+"\n"), nil)
 		switch {
@@ -219,6 +222,11 @@ func TestHTTP(t *testing.T) {
 	next.HTTP.Listen = ":2"
 	if got := c.RestartNeeded(&next); len(got) != 1 {
 		t.Errorf("RestartNeeded = %v", got)
+	}
+	next = *c
+	next.MCP.Commands = true
+	if got := c.RestartNeeded(&next); len(got) != 1 || got[0] != "mcp" {
+		t.Errorf("RestartNeeded for mcp = %v", got)
 	}
 }
 

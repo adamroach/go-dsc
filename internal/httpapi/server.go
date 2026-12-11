@@ -55,6 +55,9 @@ type Options struct {
 	Listen string
 	// CertFile and KeyFile turn on HTTPS.
 	CertFile, KeyFile string
+	// MCP, if set, is served at /mcp behind the same authentication as
+	// /api/v1 (see internal/mcpapi).
+	MCP http.Handler
 }
 
 // Server is the HTTP API.
@@ -171,6 +174,9 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/v1/partitions/{n}/outputs/{o}", s.output)
 	api("POST /api/v1/keypad/keys", s.keys)
 	api("POST /api/v1/panic", s.panicAlarm)
+	if s.opts.MCP != nil {
+		mux.Handle("/mcp", s.authed(s.opts.MCP))
+	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint")
 	})

@@ -41,6 +41,19 @@ type Config struct {
 	// MQTT publishes state to an MQTT broker, optionally with Home
 	// Assistant discovery.
 	MQTT MQTT `mapstructure:"mqtt"`
+	// MCP serves the Model Context Protocol at /mcp on the HTTP listener,
+	// for AI assistants.
+	MCP MCP `mapstructure:"mcp"`
+}
+
+// MCP configures the Model Context Protocol endpoint.
+type MCP struct {
+	// Enabled serves /mcp on the HTTP listener, with http.token's
+	// authentication. Assistants can then read the panel's state.
+	Enabled bool `mapstructure:"enabled"`
+	// Commands also lets assistants arm, disarm and trigger command
+	// outputs. Panic alarms and keypad keys are never available over MCP.
+	Commands bool `mapstructure:"commands"`
 }
 
 // MQTT configures the MQTT bridge.
@@ -247,6 +260,8 @@ var defaults = map[string]any{
 	"mqtt.homeassistant.node_id":      "dscd",
 	"mqtt.homeassistant.device_name":  "Alarm panel",
 	"mqtt.homeassistant.zones":        "named",
+	"mcp.enabled":                     false,
+	"mcp.commands":                    false,
 }
 
 // Hook defaults, applied per hook.
@@ -402,6 +417,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Panel.TimeSync < 0 {
 		bad("panel.time_sync must not be negative")
+	}
+	if c.MCP.Enabled && c.HTTP.Listen == "" {
+		bad("mcp.enabled needs http.listen: MCP is served at /mcp on the HTTP listener")
 	}
 	checkCode := func(key, code string) {
 		if code == "" {
@@ -618,6 +636,9 @@ func (c *Config) RestartNeeded(next *Config) []string {
 		if l.prev.Listen != l.next.Listen || l.prev.CertFile != l.next.CertFile || l.prev.KeyFile != l.next.KeyFile {
 			out = append(out, l.key+".listen/cert_file/key_file")
 		}
+	}
+	if c.MCP != next.MCP {
+		out = append(out, "mcp")
 	}
 	if !reflect.DeepEqual(c.MQTT, next.MQTT) {
 		out = append(out, "mqtt")

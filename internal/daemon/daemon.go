@@ -17,6 +17,7 @@ import (
 	"github.com/adamroach/go-dsc/internal/hooks"
 	"github.com/adamroach/go-dsc/internal/httpapi"
 	"github.com/adamroach/go-dsc/internal/logging"
+	"github.com/adamroach/go-dsc/internal/mcpapi"
 	"github.com/adamroach/go-dsc/internal/mqttbridge"
 	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/adamroach/go-dsc/it100"
@@ -38,6 +39,8 @@ type Options struct {
 	// HTTP builds the HTTP API without listening, for tests to serve
 	// HTTPHandler themselves.
 	HTTP bool
+	// Version is reported to MCP clients.
+	Version string
 }
 
 // Daemon is a running dscd.
@@ -53,6 +56,7 @@ type Daemon struct {
 	http   *httpapi.Server    // nil when http.listen is empty
 	grpc   *grpcapi.Server    // nil when grpc.listen is empty
 	mqtt   *mqttbridge.Bridge // nil when mqtt.broker is empty
+	mcp    *mcpapi.Server     // nil when mcp.enabled is false
 	// stateDirty signals saveState; nil when panel.state_file is empty.
 	stateDirty chan struct{}
 }
@@ -104,10 +108,17 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 	d.client.OnMessage(d.handle)
 	d.view = view.New(view.Options{Panel: d.panel, Commands: d.client, Bus: d.bus, Log: d.log.Named("view")})
 	if cfg.HTTP.Listen != "" || opts.HTTP {
-		d.http = httpapi.New(httpapi.Options{
+		hopts := httpapi.Options{
 			View: d.view, Log: d.log.Named("http"), Token: cfg.HTTP.Token, Listen: cfg.HTTP.Listen,
 			CertFile: cfg.HTTP.CertFile, KeyFile: cfg.HTTP.KeyFile,
-		})
+		}
+		if cfg.MCP.Enabled {
+			d.mcp = mcpapi.New(mcpapi.Options{
+				View: d.view, Log: d.log.Named("mcp"), Commands: cfg.MCP.Commands, Version: opts.Version,
+			})
+			hopts.MCP = d.mcp.Handler()
+		}
+		d.http = httpapi.New(hopts)
 	}
 	if cfg.GRPC.Listen != "" {
 		d.grpc = grpcapi.New(grpcapi.Options{
@@ -172,6 +183,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	if d.mqtt != nil {
 		g.Go(func() error { return d.mqtt.Run(ctx) })
+	}
+	if d.mcp != nil {
+		g.Go(func() error { return d.mcp.Run(ctx) })
 	}
 	err := g.Wait()
 	d.bus.Close()

@@ -447,3 +447,93 @@ func Updates(e eventbus.Event) []any {
 	}
 	return out
 }
+
+// Waiting for the panel.
+
+// AwaitTimeout bounds how long the *AndWait commands wait for the panel to
+// act after the IT-100 acknowledges.
+const AwaitTimeout = 10 * time.Second
+
+// awaitSettle is how long to keep watching once the goal is reached: the
+// panel reports a change in steps (disarmed, then ready).
+const awaitSettle = 400 * time.Millisecond
+
+// Outcome is what the panel did after a command the IT-100 acknowledged.
+type Outcome struct {
+	// Confirmed reports whether the partition reached the goal state.
+	// False means the panel hadn't reported it within AwaitTimeout.
+	Confirmed bool
+	// Partition is the partition's state at the end.
+	Partition Partition
+}
+
+// refusals maps the events a panel refuses a command with to messages.
+var refusals = map[string]string{
+	"invalid_access_code":    "the panel rejected the access code",
+	"fail_to_arm":            "the panel failed to arm (are zones open?)",
+	"function_not_available": "the panel says that isn't available now",
+	"keypad_lockout":         "the keypad is locked out after too many wrong codes",
+}
+
+// ArmAndWait is Arm, then waits for the panel to report the partition
+// armed. A refusal (fail to arm, wrong code) is a Rejected error.
+func (s *Service) ArmAndWait(ctx context.Context, p int, mode, code string) (Outcome, error) {
+	return s.await(ctx, p, func(q Partition) bool { return q.Armed || q.ExitDelay },
+		func(ctx context.Context) error { return s.Arm(ctx, p, mode, code) })
+}
+
+// DisarmAndWait is Disarm, then waits for the panel to report the
+// partition disarmed. A refusal (wrong code, lockout) is a Rejected error.
+func (s *Service) DisarmAndWait(ctx context.Context, p int, code string) (Outcome, error) {
+	return s.await(ctx, p, func(q Partition) bool { return !q.Armed && !q.Alarm && !q.ExitDelay },
+		func(ctx context.Context) error { return s.Disarm(ctx, p, code) })
+}
+
+// await sends a command about partition p and watches for the panel's
+// answer: done reports the goal state. The IT-100 acknowledges commands
+// before the panel acts on them, so watching is the only way to know.
+// The subscription starts before the command, so a quick answer isn't
+// missed.
+func (s *Service) await(ctx context.Context, p int, done func(Partition) bool, send func(context.Context) error) (Outcome, error) {
+	sub := s.opts.Bus.Subscribe("await", watchBuffer)
+	defer sub.Close()
+	if err := send(ctx); err != nil {
+		return Outcome{}, err
+	}
+	timer := time.NewTimer(AwaitTimeout)
+	defer timer.Stop()
+	var out Outcome
+	reached := func(q Partition) {
+		if !out.Confirmed {
+			timer.Reset(awaitSettle)
+		}
+		out = Outcome{Confirmed: true, Partition: q}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-timer.C:
+			if !out.Confirmed {
+				out.Partition, _ = s.Partition(p)
+			}
+			return out, nil
+		case e, ok := <-sub.C:
+			if !ok {
+				return out, errorf(Unavailable, "dscd is stopping")
+			}
+			for _, v := range Updates(e) {
+				switch v := v.(type) {
+				case Partition:
+					if v.Number == p && (out.Confirmed || done(v)) {
+						reached(v)
+					}
+				case Activity:
+					if msg, ok := refusals[v.Event]; ok && (v.Partition == p || v.Partition == 0) {
+						return out, errorf(Rejected, "%s", msg)
+					}
+				}
+			}
+		}
+	}
+}

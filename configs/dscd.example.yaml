@@ -73,6 +73,14 @@ grpc:
   # cert_file: /etc/dscd/tls.crt
   # key_file: /etc/dscd/tls.key
 
+mcp:
+  # The Model Context Protocol at /mcp on the http listener, for AI
+  # assistants (Claude, ...). It uses http.token's authentication.
+  enabled: false
+  # Also let assistants arm, disarm and trigger command outputs. Panic
+  # alarms and keypad keys are never available over MCP.
+  commands: false
+
 mqtt:
   # The broker: mqtt://host:1883, mqtts://host:8883 (TLS), ws:// or wss://.
   # Empty (the default) turns the bridge off.

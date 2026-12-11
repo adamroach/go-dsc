@@ -197,6 +197,52 @@ the broker could then control the panel. With `mqtt.commands: true` and
 broker ACLs in place, Home Assistant's alarm panels can arm and disarm.
 Home Assistant asks for the code to disarm, and the panel checks it.
 
+### MCP for AI assistants
+
+With `mcp.enabled: true`, dscd serves the [Model Context
+Protocol](https://modelcontextprotocol.io) at `/mcp` on the HTTP listener
+(Streamable HTTP transport). AI assistants such as Claude can then answer
+questions like "is the house armed?" or "what has been opening today?".
+It uses the HTTP listener's TLS and `http.token`, and works behind the
+same reverse proxy as the dashboard.
+
+| Tool | What it does |
+|---|---|
+| `get_status` | The panel at a glance: link, partitions, open zones, zones needing attention, troubles |
+| `list_zones` | Zones: named (default), open, needing attention, or all |
+| `get_zone` | One zone, by number or name |
+| `list_partitions` | Partitions: ready, armed and how, who last armed or disarmed, and when |
+| `get_activity` | Recent events, newest first, optionally for one zone |
+| `get_keypad` | The keypad's display and LEDs |
+| `arm`, `disarm`, `trigger_output` | Only with `mcp.commands: true` |
+
+The resource `dsc://state` holds the full state as JSON. Clients that
+subscribe to it are told when it changes.
+
+Reading is all an assistant can do unless you set `mcp.commands: true`.
+Then it can arm, disarm (with a code the user gives it) and trigger
+command outputs. These tools are marked destructive, so clients ask
+before using them. `arm` and `disarm` report what the panel did, not just
+that the IT-100 acknowledged. Panic alarms and keypad keys are never
+available over MCP.
+
+To add it to Claude Code:
+
+```sh
+claude mcp add --transport http alarm https://example.net/alarm/mcp \
+  --header "Authorization: Bearer $(cat /etc/dscd/http-token)"
+```
+
+Behind a proxy that uses HTTP Basic authentication (and no `http.token`),
+send those credentials instead: `--header "Authorization: Basic $(printf
+'user:password' | base64)"`.
+
+The MCP SDK refuses requests that reach dscd on a loopback address with a
+non-loopback `Host` header, to stop DNS-rebinding attacks. Proxies that
+forward the original host (Apache's `ProxyPreserveHost On`, nginx's
+`proxy_set_header Host $host`) trigger this, so leave that off for
+`/mcp`.
+
 ### Hooks
 
 dscd can run programs or call webhooks on events, filtered by event,

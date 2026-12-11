@@ -74,7 +74,7 @@ restart.`,
 				log.Info("loaded configuration", zap.String("file", f))
 			}
 
-			d, err := daemon.New(cfg, daemon.Options{Log: log, Level: level})
+			d, err := daemon.New(cfg, daemon.Options{Log: log, Level: level, Version: buildVersion()})
 			if err != nil {
 				return err
 			}
@@ -166,16 +166,21 @@ func newVersionCmd() *cobra.Command {
 		Short: "Print the version",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			version, rev := "(unknown)", ""
-			if bi, ok := debug.ReadBuildInfo(); ok {
-				version = bi.Main.Version
-				for _, s := range bi.Settings {
-					if s.Key == "vcs.revision" {
-						rev = " " + s.Value
-					}
-				}
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "dscd %s%s\n", version, rev)
+			fmt.Fprintf(cmd.OutOrStdout(), "dscd %s\n", buildVersion())
 		},
 	}
+}
+
+// buildVersion is the module version and VCS revision from the build info.
+func buildVersion() string {
+	version, rev := "(unknown)", ""
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		version = bi.Main.Version
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" {
+				rev = " " + s.Value
+			}
+		}
+	}
+	return version + rev
 }
