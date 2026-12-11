@@ -64,7 +64,7 @@ type Zone struct {
 	Fault      bool
 	LowBattery bool
 	// Changed is when Open last changed. It is zero until the first change
-	// after startup.
+	// after startup, unless restored by [WithHistory].
 	Changed time.Time
 }
 
@@ -94,7 +94,7 @@ type Partition struct {
 	LastUser     int
 	LastUserName string
 	// Changed is when Armed last changed. It is zero until the first change
-	// after startup.
+	// after startup, unless restored by [WithHistory].
 	Changed time.Time
 }
 

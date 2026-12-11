@@ -19,6 +19,7 @@ RestartSec=5s
 DynamicUser=yes
 SupplementaryGroups=dialout
 ConfigurationDirectory=dscd
+StateDirectory=dscd
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

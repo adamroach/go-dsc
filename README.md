@@ -69,7 +69,9 @@ names, codes, hooks, tokens and the log level without a restart.
 dscd finds the IT-100's current speed and sets it to `serial.baud`. It
 asks for labels and status when it connects, keeps the panel clock in sync
 (`panel.time_sync`), answers the panel's requests for an access code, and
-reconnects if the device goes away.
+reconnects if the device goes away. With `panel.state_file` it remembers,
+across restarts, when each zone and partition last changed and who last
+armed or disarmed, which the panel's status report doesn't say.
 
 ### Configuration
 

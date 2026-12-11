@@ -21,6 +21,11 @@ panel:
   time_sync: 1h
   # Keypad output (LCD text and LEDs) for the web keypad.
   virtual_keypad: true
+  # Where to keep what the panel can't report again after a restart: when
+  # each zone and partition last changed, and who last armed or disarmed.
+  # Leave it out to keep that in memory only. (init/dscd.service provides
+  # /var/lib/dscd.)
+  state_file: /var/lib/dscd/state.json
 
   # The code dscd sends when the panel asks for one. Keep it out of this
   # file: use default_file, or DSC_PANEL_ACCESS_CODES_DEFAULT.

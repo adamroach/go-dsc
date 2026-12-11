@@ -53,6 +53,8 @@ type Daemon struct {
 	http   *httpapi.Server    // nil when http.listen is empty
 	grpc   *grpcapi.Server    // nil when grpc.listen is empty
 	mqtt   *mqttbridge.Bridge // nil when mqtt.broker is empty
+	// stateDirty signals saveState; nil when panel.state_file is empty.
+	stateDirty chan struct{}
 }
 
 // New builds a daemon from cfg. Call Run to start it.
@@ -63,7 +65,20 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 		d.level = zap.NewAtomicLevel()
 	}
 	d.cfg.Store(cfg)
-	d.panel = panel.New(panel.WithNames(names(cfg)))
+	panelOpts := []panel.Option{panel.WithNames(names(cfg))}
+	if path := cfg.Panel.StateFile; path != "" {
+		h, err := loadState(path)
+		if err != nil {
+			// The history is a convenience; run without it.
+			d.log.Warn("can't load state; starting without it", zap.Error(err))
+		} else {
+			d.log.Info("loaded state", zap.String("file", path),
+				zap.Int("zones", len(h.Zones)), zap.Int("partitions", len(h.Partitions)))
+		}
+		panelOpts = append(panelOpts, panel.WithHistory(h))
+		d.stateDirty = make(chan struct{}, 1)
+	}
+	d.panel = panel.New(panelOpts...)
 	d.bus = eventbus.NewBus(d.log.Named("bus"))
 	d.hooks = hooks.New(cfg.Hooks, d.log.Named("hooks"))
 
@@ -146,6 +161,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	g.Go(func() error { return d.hooks.Run(ctx, hookEvents) })
 	g.Go(func() error { return d.client.Run(ctx) })
 	g.Go(func() error { return d.view.Run(ctx) })
+	if d.stateDirty != nil {
+		g.Go(func() error { return d.saveState(ctx, cfg.Panel.StateFile, d.stateDirty) })
+	}
 	if d.http != nil && d.cfg.Load().HTTP.Listen != "" {
 		g.Go(func() error { return d.http.Run(ctx) })
 	}
@@ -204,6 +222,12 @@ func (d *Daemon) linkChanged(up bool, err error) {
 // handle runs on the IT-100 read goroutine for every message.
 func (d *Daemon) handle(m protocol.Message) {
 	changes := d.panel.Apply(m)
+	if d.stateDirty != nil && historyChanged(changes) {
+		select {
+		case d.stateDirty <- struct{}{}:
+		default: // a save is already pending
+		}
+	}
 	e := eventbus.New(time.Now(), m, changes, d.panel)
 	d.logEvent(e)
 	d.bus.Publish(e)

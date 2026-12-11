@@ -230,6 +230,10 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
   `Changed`; `Changed` is set only by later changes in `Open`/`Armed`. A zone
   change with `Old.Seen` true is a real event; one with `Old.Seen` false is
   the initial status report.
+- `History`/`WithHistory` carry what a status report can't restate (zone and
+  partition `Changed`, `LastUser`) across restarts. An entry is used at the
+  first report only if the reported state matches the saved one; otherwise
+  the change happened while down, at an unknown time, and stays zero.
 - `PartitionReady` implies disarmed (ready = can be armed now).
 - `Zone`, `Partition`, `Keypad`, `Thermostat` are comparable; `Troubles`
   holds slices and has an `equal` method.
@@ -265,6 +269,11 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
 - `internal/daemon`:
   - Wires client → `panel.Apply` → `eventbus.New` → log + publish.
   - Answers Code Required from `access_codes`.
+  - `panel.state_file` (`state.go`): loads `panel.History` at startup (a
+    missing or corrupt file just means no history), saves it 2s after
+    changes that touch it and on shutdown, atomically (temp + rename).
+    `init/dscd.service` has `StateDirectory=dscd` for
+    `/var/lib/dscd/state.json`.
   - `Reload` applies names, codes, hooks and log level.
   - Log levels: alarms, troubles and errors are warn; LED/LCD/ack/labels are
     debug; status-report restatements are debug.
@@ -299,8 +308,8 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
       held). Panic buttons fire only after a 3s hold.
     - A closed zone that was open recently gets a cyan tint (orange means
       open). Its strength falls on a log-time scale, full until 1m and gone at
-      12h (`zoneRecency`). It uses `changed`, so it only covers changes since
-      dscd started.
+      12h (`zoneRecency`). It uses `changed`, which survives restarts only with
+      `panel.state_file`.
     - Activity feed; clicking a zone filters it.
     - Optional browser notifications. On phones, cards are reordered by
       urgency.

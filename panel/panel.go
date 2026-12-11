@@ -63,6 +63,12 @@ type Panel struct {
 	troubles    Troubles
 	thermostats [MaxThermostats]Thermostat
 	firmware    string
+
+	// armedKnown records which partitions have reported whether they are
+	// armed. restore* hold WithHistory entries not yet matched by a report.
+	armedKnown   [MaxPartitions]bool
+	restoreZones map[int]ZoneHistory
+	restoreParts map[int]PartitionHistory
 }
 
 // New returns a Panel with nothing reported yet.
@@ -281,7 +287,9 @@ func (p *Panel) setOpen(n int, open bool) {
 	if z == nil {
 		return
 	}
-	if z.Seen && z.Open != open {
+	if !z.Seen {
+		p.restoreZone(z, open)
+	} else if z.Open != open {
 		z.Changed = p.now()
 	}
 	z.Seen, z.Open = true, open
@@ -300,7 +308,9 @@ func (p *Panel) setPartition(n int, set func(*Partition)) {
 }
 
 func (p *Panel) setArmed(pt *Partition, armed bool) {
-	if pt.Armed != armed {
+	first := !p.armedKnown[pt.Number-1]
+	p.armedKnown[pt.Number-1] = true
+	if !(first && p.restorePartition(pt, armed)) && pt.Armed != armed {
 		pt.Changed = p.now()
 	}
 	pt.Armed = armed

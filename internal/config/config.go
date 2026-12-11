@@ -108,9 +108,13 @@ type Panel struct {
 	// TimeSync is how often to set the panel clock; 0 turns it off.
 	TimeSync time.Duration `mapstructure:"time_sync"`
 	// VirtualKeypad turns on keypad output (LCD, LEDs) for the web keypad.
-	VirtualKeypad bool        `mapstructure:"virtual_keypad"`
-	AccessCodes   AccessCodes `mapstructure:"access_codes"`
-	Names         Names       `mapstructure:"names"`
+	VirtualKeypad bool `mapstructure:"virtual_keypad"`
+	// StateFile keeps what the panel can't report again after a restart:
+	// when zones and partitions last changed, and who last armed or
+	// disarmed. Empty keeps it in memory only.
+	StateFile   string      `mapstructure:"state_file"`
+	AccessCodes AccessCodes `mapstructure:"access_codes"`
+	Names       Names       `mapstructure:"names"`
 }
 
 // AccessCodes holds the codes dscd answers Code Required with. They are
@@ -213,6 +217,7 @@ var defaults = map[string]any{
 	"serial.baud":                     115200,
 	"tcp.address":                     "",
 	"panel.time_sync":                 time.Hour,
+	"panel.state_file":                "",
 	"panel.virtual_keypad":            true,
 	"panel.access_codes.default":      "",
 	"panel.access_codes.default_file": "",
@@ -599,8 +604,9 @@ func (c *Config) RestartNeeded(next *Config) []string {
 	if c.Serial != next.Serial || c.TCP != next.TCP {
 		out = append(out, "serial/tcp")
 	}
-	if c.Panel.TimeSync != next.Panel.TimeSync || c.Panel.VirtualKeypad != next.Panel.VirtualKeypad {
-		out = append(out, "panel.time_sync/virtual_keypad")
+	if c.Panel.TimeSync != next.Panel.TimeSync || c.Panel.VirtualKeypad != next.Panel.VirtualKeypad ||
+		c.Panel.StateFile != next.Panel.StateFile {
+		out = append(out, "panel.time_sync/virtual_keypad/state_file")
 	}
 	if c.Log.Format != next.Log.Format {
 		out = append(out, "log.format")
