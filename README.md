@@ -100,6 +100,45 @@ Set `http.token` to require a token. It is required for any address other
 than loopback, and use TLS (`cert_file`, `key_file`) or a TLS proxy when
 the token crosses a network.
 
+The dashboard uses only relative URLs, so it also works behind a reverse
+proxy under a path prefix. For example, with Apache (mod_proxy) at
+`https://example.net/alarm/`:
+
+```apache
+RedirectMatch 301 ^/alarm$ /alarm/
+ProxyPass        /alarm/ http://127.0.0.1:8080/
+ProxyPassReverse /alarm/ http://127.0.0.1:8080/
+```
+
+Protect it with the proxy's own authentication, `http.token`, or both: the
+dashboard can arm the system, press keypad keys and raise panic alarms.
+
+#### Installing the dashboard as an app
+
+The dashboard is a Progressive Web App, so it can be installed on a phone
+or computer: it gets its own icon and opens in its own window without the
+browser's address bar. Browsers only offer this over HTTPS (or on
+`localhost`), so reach dscd through a TLS proxy or `http.cert_file` first.
+Open the dashboard, then:
+
+| Platform | How to install |
+|---|---|
+| Android (Chrome) | Menu (⋮) → **Install app** (or **Add to Home screen**) |
+| iPhone and iPad (Safari) | Share → **Add to Home Screen** |
+| Windows, macOS, Linux (Chrome or Edge) | The install icon at the right of the address bar, or menu → **Install Alarm panel** |
+| macOS (Safari 17+) | File → **Add to Dock** |
+
+Desktop Firefox doesn't install web apps; use the dashboard in a tab.
+
+The installed app always loads the dashboard fresh from dscd, so it
+updates when dscd does. If dscd can't be reached, it still opens from a
+cached copy and says so. Panel state is never cached, so what it shows is
+live or absent, never stale.
+
+On iPhone and iPad, an installed app keeps its own cookies and logins,
+separate from Safari, so it asks for the proxy password or the dashboard
+token once more after installing.
+
 ### gRPC and the dsc client
 
 `grpc.listen` (default `127.0.0.1:53281`) serves `dsc.v1.PanelService`

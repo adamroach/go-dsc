@@ -133,7 +133,12 @@ async function start() {
     $("logout-btn").hidden = !s.auth_required;
     if (s.auth_required && !s.authenticated) { showLogin(); return; }
   } catch (e) {
-    if (e.status !== 401) setTimeout(start, 3000);
+    if (e.status !== 401) {
+      // dscd (or the network) is down, e.g. the installed app opened offline.
+      ui.stream = "retrying";
+      renderStatus();
+      setTimeout(start, 3000);
+    }
     return;
   }
   connect();
@@ -714,3 +719,6 @@ setInterval(tick, 10000);
 setInterval(() => { if (ui.state) { renderPartitions(); renderZones(); renderTroubles(); renderStatus(); } }, 30000);
 
 start();
+
+// Installable as an app. Needs a secure context (HTTPS or localhost).
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

@@ -311,6 +311,14 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
       12h (`zoneRecency`). It uses `changed`, which survives restarts only with
       `panel.state_file`.
     - Activity feed; clicking a zone filters it.
+    - Installable as a PWA: `manifest.webmanifest` (loaded with
+      `crossorigin="use-credentials"` so proxy HTTP auth works), PNG icons
+      made from `icon.svg` with ImageMagick (`convert -background none
+      -density 768 icon.svg -resize 512x512`; the maskable and apple icons
+      use the same art without the rounded corners), and `sw.js`. The
+      worker fetches the app shell network-first, falling back to its cache
+      when offline. It never touches `api/`. `TestPWAAssets` checks the
+      files it names exist.
     - Optional browser notifications. On phones, cards are reordered by
       urgency.
   - Every URL in `web/` is relative (`api/v1/...`, not `/api/v1/...`), so
