@@ -97,7 +97,7 @@ async function api(path, body) {
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(path, opts);
-  if (res.status === 401 && path !== "/api/v1/login") {
+  if (res.status === 401 && path !== "api/v1/login") {
     showLogin();
     throw new APIError(401, "Sign in first");
   }
@@ -128,7 +128,7 @@ async function command(btn, path, body, done) {
 
 async function start() {
   try {
-    const s = await api("/api/v1/session");
+    const s = await api("api/v1/session");
     ui.authRequired = s.auth_required;
     $("logout-btn").hidden = !s.auth_required;
     if (s.auth_required && !s.authenticated) { showLogin(); return; }
@@ -150,7 +150,7 @@ $("login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const err = $("login-error");
   try {
-    await api("/api/v1/login", { token: $("login-token").value });
+    await api("api/v1/login", { token: $("login-token").value });
     $("login-token").value = "";
     err.hidden = true;
     $("login-dialog").close();
@@ -163,7 +163,7 @@ $("login-form").addEventListener("submit", async (ev) => {
 $("login-dialog").addEventListener("cancel", (ev) => ev.preventDefault());
 
 $("logout-btn").addEventListener("click", async () => {
-  await api("/api/v1/logout", {}).catch(() => {});
+  await api("api/v1/logout", {}).catch(() => {});
   showLogin();
 });
 
@@ -171,18 +171,18 @@ $("logout-btn").addEventListener("click", async () => {
 
 async function connect() {
   try {
-    ui.activity = (await api("/api/v1/activity")).reverse();
+    ui.activity = (await api("api/v1/activity")).reverse();
   } catch { /* the stream still works */ }
   renderActivity();
   if (source) source.close();
-  source = new EventSource("/api/v1/events");
+  source = new EventSource("api/v1/events");
   source.onopen = () => { ui.stream = "open"; renderStatus(); };
   source.onerror = async () => {
     ui.stream = "retrying";
     renderStatus();
     // EventSource can't see a 401; ask whether we're still signed in.
     try {
-      const s = await api("/api/v1/session");
+      const s = await api("api/v1/session");
       if (s.auth_required && !s.authenticated) showLogin();
     } catch { /* dscd is down; EventSource keeps retrying */ }
   };
@@ -338,7 +338,7 @@ function partitionCard(p) {
 
   const arm = (mode, label, title) => h("button", {
     class: "btn", type: "button", disabled: !canArm, title: canArm ? title : "Close open zones first",
-    onclick: (ev) => command(ev.currentTarget, `/api/v1/partitions/${p.number}/arm`, { mode }, `Arming ${p.name} (${label.toLowerCase()})…`),
+    onclick: (ev) => command(ev.currentTarget, `api/v1/partitions/${p.number}/arm`, { mode }, `Arming ${p.name} (${label.toLowerCase()})…`),
   }, label);
 
   const actions = armedOrBusy
@@ -363,7 +363,7 @@ function partitionCard(p) {
       h("summary", {}, "Command outputs"),
       h("div", { class: "outputs" }, [1, 2, 3, 4].map((o) => h("button", {
         class: "btn", type: "button",
-        onclick: (ev) => command(ev.currentTarget, `/api/v1/partitions/${p.number}/outputs/${o}`, {}, `Output ${o} triggered`),
+        onclick: (ev) => command(ev.currentTarget, `api/v1/partitions/${p.number}/outputs/${o}`, {}, `Output ${o} triggered`),
       }, `Output ${o}`)))));
 }
 
@@ -580,7 +580,7 @@ notifyBtn.addEventListener("click", async () => {
 
 let keyQueue = Promise.resolve();
 function sendKey(key, hold) {
-  keyQueue = keyQueue.then(() => api("/api/v1/keypad/keys", { keys: key, hold }).catch((e) => {
+  keyQueue = keyQueue.then(() => api("api/v1/keypad/keys", { keys: key, hold }).catch((e) => {
     if (e.status !== 401) toast(e.message, "error");
   }));
 }
@@ -632,7 +632,7 @@ for (const b of document.querySelectorAll("[data-panic]")) {
     timer = setTimeout(async () => {
       cancel();
       const type = b.dataset.panic;
-      await command(null, "/api/v1/panic", { type }, `${b.textContent.trim()} panic alarm sent`);
+      await command(null, "api/v1/panic", { type }, `${b.textContent.trim()} panic alarm sent`);
     }, 3000);
   });
   for (const e of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(e, cancel);
@@ -682,7 +682,7 @@ $("code-form").addEventListener("submit", async (ev) => {
   const code = codeInput.value;
   if (!(code.length === 4 || code.length === 6)) return;
   const p = codePartition;
-  const ok = await command($("code-submit"), `/api/v1/partitions/${p.number}/disarm`, { code });
+  const ok = await command($("code-submit"), `api/v1/partitions/${p.number}/disarm`, { code });
   if (ok) { codeDialog.close(); toast(`Disarming ${p.name}…`); }
   else { $("code-dots").classList.add("shake"); setTimeout(() => $("code-dots").classList.remove("shake"), 400); codeInput.value = ""; renderCode(); }
 });

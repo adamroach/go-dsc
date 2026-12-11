@@ -300,6 +300,9 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
     - Activity feed; clicking a zone filters it.
     - Optional browser notifications. On phones, cards are reordered by
       urgency.
+  - Every URL in `web/` is relative (`api/v1/...`, not `/api/v1/...`), so
+    the dashboard works behind a proxy prefix such as `/dsc/`.
+    `TestDashboardPathsRelative` enforces it.
   - Visual checks: headless Firefox through `geckodriver` WebDriver
     (Firefox is a snap and can't read `/tmp`), with the sim behind a TCP
     listener.
