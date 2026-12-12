@@ -62,9 +62,11 @@ bin/dsc watch
    dscd serve -c /etc/dscd/dscd.yaml
    ```
 
-`init/dscd.service` is a systemd unit that runs dscd unprivileged, with
-installation steps in its header. `systemctl reload dscd` (SIGHUP) applies
-names, codes, hooks, tokens and the log level without a restart.
+`init/dscd.service` is a systemd unit that runs dscd as an unprivileged
+`dscd` user, starts it at boot and restarts it if it exits. Installation
+steps are in its header. `systemctl reload dscd` (SIGHUP) applies names,
+codes, hooks, tokens and the log level without a restart; logs go to the
+journal (`journalctl -u dscd`).
 
 dscd finds the IT-100's current speed and sets it to `serial.baud`. It
 asks for labels and status when it connects, keeps the panel clock in sync

@@ -1,9 +1,19 @@
 # systemd unit for dscd. Install with:
+#   sudo useradd --system --user-group --groups dialout \
+#     --home-dir /var/lib/dscd --no-create-home --shell /usr/sbin/nologin dscd
 #   sudo install -m 0755 bin/dscd /usr/local/bin/dscd
-#   sudo install -D -m 0640 configs/dscd.example.yaml /etc/dscd/dscd.yaml
+#   sudo install -D -o root -g dscd -m 0640 configs/dscd.example.yaml /etc/dscd/dscd.yaml
 #   sudo install -m 0644 init/dscd.service /etc/systemd/system/dscd.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now dscd
+# Secrets (access-code, tokens) go in /etc/dscd too, root:dscd mode 0640.
 # Reload configuration with: sudo systemctl reload dscd
+# Logs: journalctl -u dscd
+#
+# Exec hooks run inside this sandbox. A hook that sends mail through
+# Postfix's sendmail needs a drop-in (systemctl edit dscd) with:
+#   [Service]
+#   NoNewPrivileges=no
+#   ReadWritePaths=/var/spool/postfix/maildrop
 [Unit]
 Description=DSC alarm panel daemon (IT-100)
 After=network-online.target
@@ -12,14 +22,16 @@ Wants=network-online.target
 [Service]
 ExecStart=/usr/local/bin/dscd serve --config /etc/dscd/dscd.yaml
 ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
+Restart=always
 RestartSec=5s
 
-# Run unprivileged, with access to serial ports only.
-DynamicUser=yes
+# Run unprivileged, with access to serial ports only. A static user (not
+# DynamicUser) so that config and secrets can be root:dscd 0640.
+User=dscd
+Group=dscd
 SupplementaryGroups=dialout
-ConfigurationDirectory=dscd
 StateDirectory=dscd
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

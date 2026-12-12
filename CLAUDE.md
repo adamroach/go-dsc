@@ -428,7 +428,12 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
   compile-checked by hand (keep it in sync with the API).
 - Port 8080 is taken on the dev machine by another service; use another
   `--listen` port for manual runs.
-- `init/dscd.service`: systemd unit (DynamicUser + dialout).
+- `init/dscd.service`: systemd unit: static `dscd` user (+ dialout),
+  `Restart=always`. Not DynamicUser: systemd doesn't chown
+  `ConfigurationDirectory`, so a dynamic user couldn't read a root:dscd
+  0640 config. Hooks that mail through Postfix need a drop-in
+  (`NoNewPrivileges=no` for setgid postdrop, and write access to
+  `/var/spool/postfix/maildrop`); the header shows it.
 - USB unplug verified on the panel (2026-12-10): reads fail with "Port
   has been closed", dials fail with "no such file" while it's out, CPU
   stays at 0%, and dscd reconnects and reloads state after replugging.
