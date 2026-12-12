@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adamroach/go-dsc/internal/eventbus"
 	"github.com/adamroach/go-dsc/protocol"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/pflag"
@@ -196,8 +197,16 @@ type Filter struct {
 	// code ("609").
 	Events []string `mapstructure:"events"`
 	// Zones and Partitions restrict events that carry a zone or partition.
-	Zones      []int `mapstructure:"zones"`
-	Partitions []int `mapstructure:"partitions"`
+	// ExcludeZones drops events for those zones.
+	Zones        []int `mapstructure:"zones"`
+	ExcludeZones []int `mapstructure:"exclude_zones"`
+	Partitions   []int `mapstructure:"partitions"`
+	// After and Repeat go with the event zone_left_open, which dscd raises
+	// when a zone has stayed open for After, then every Repeat (if set)
+	// while it stays open. zone_left_open can't be combined with other
+	// events in one hook.
+	After  time.Duration `mapstructure:"after"`
+	Repeat time.Duration `mapstructure:"repeat"`
 	// StatusReports includes messages that only restate state, as every
 	// status report does after (re)connecting. Off by default, so a
 	// reconnect doesn't run "zone restored" hooks for every zone.
@@ -553,20 +562,59 @@ func checkRange(errs *[]error, key string, n, max int) {
 }
 
 func (f Filter) validate(errs *[]error, key string) {
+	bad := func(format string, args ...any) {
+		*errs = append(*errs, fmt.Errorf(key+"."+format, args...))
+	}
 	for _, e := range f.Events {
-		if _, err := protocol.ParseCode(e); err != nil {
-			*errs = append(*errs, fmt.Errorf("%s.events: %w", key, err))
+		if e == eventbus.EventZoneLeftOpen {
+			continue
 		}
+		if _, err := protocol.ParseCode(e); err != nil {
+			bad("events: %w", err)
+		}
+	}
+	switch {
+	case f.LeftOpen():
+		if len(f.Events) > 1 {
+			bad("events: %s can't be combined with other events", eventbus.EventZoneLeftOpen)
+		}
+		if f.After <= 0 {
+			bad("after: %s needs a duration, e.g. 5m", eventbus.EventZoneLeftOpen)
+		}
+		if f.Repeat < 0 {
+			bad("repeat: must not be negative")
+		}
+		if len(f.Partitions) > 0 {
+			bad("partitions: can't be used with %s (dscd doesn't know which partition a zone is in)", eventbus.EventZoneLeftOpen)
+		}
+	case f.After != 0 || f.Repeat != 0:
+		bad("after: only for events: [%s]", eventbus.EventZoneLeftOpen)
 	}
 	for _, z := range f.Zones {
 		checkRange(errs, key+".zones", z, 64)
+	}
+	for _, z := range f.ExcludeZones {
+		checkRange(errs, key+".exclude_zones", z, 64)
 	}
 	for _, p := range f.Partitions {
 		checkRange(errs, key+".partitions", p, 8)
 	}
 }
 
-// Codes returns the filter's events as codes. Validate has checked them.
+// LeftOpen reports whether the filter is for zone_left_open events.
+func (f Filter) LeftOpen() bool { return slices.Contains(f.Events, eventbus.EventZoneLeftOpen) }
+
+// ZoneOK reports whether the filter's zone lists allow zone n (0 for an
+// event without a zone).
+func (f Filter) ZoneOK(n int) bool {
+	if len(f.Zones) > 0 && !slices.Contains(f.Zones, n) {
+		return false
+	}
+	return !slices.Contains(f.ExcludeZones, n)
+}
+
+// Codes returns the filter's events as codes, without zone_left_open.
+// Validate has checked them.
 func (f Filter) Codes() []protocol.Code {
 	var out []protocol.Code
 	for _, e := range f.Events {

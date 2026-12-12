@@ -265,6 +265,22 @@ BSD-2-Clause licensed (`COPYING.txt`), copyright Adam Roach.
     `status_reports` (default false, so a reconnect doesn't fire 64
     `zone_restored` hooks).
   - `max_concurrent` bounds running hooks.
+  - `exclude_zones` works on every hook.
+  - `zone_left_open` (`leftopen.go`): dscd's own event, not an IT-100
+    message (`eventbus.Event.LeftOpen`, code 0, info severity). A hook
+    sets `after` (and optionally `repeat`). `LeftOpen` follows zone changes on
+    the bus and publishes events back to it, so they also reach the log
+    and activity feed. Behavior:
+    - It fires once per distinct (after, repeat), for zones some such hook
+      wants. `matches` then pairs each event with its hooks by schedule.
+    - Times count from the zone's `Changed`, so they survive restarts with
+      `state_file`.
+    - Each zone tracks `checked`, the time up to which schedules have been
+      handled. Times before dscd saw the zone open, or before a reload,
+      don't fire, so restarts don't repeat alerts.
+    - Paused while the link is down and for `LinkSettle` (30s) after it
+      comes up. A missed time then fires once, late.
+    - Tests run on synctest's fake clock.
 - `internal/daemon`:
   - Wires client → `panel.Apply` → `eventbus.New` → log + publish.
   - Answers Code Required from `access_codes`.

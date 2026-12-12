@@ -266,6 +266,26 @@ stdin and as `DSC_*` environment variables. Webhooks POST the same JSON and
 retry on failure. The status report dscd receives at every connect doesn't
 fire hooks unless a hook sets `status_reports: true`.
 
+dscd also raises `zone_left_open` when a zone stays open, so alerts for a
+door left open need no cron job:
+
+```yaml
+hooks:
+  exec:
+    - events: [zone_left_open]
+      after: 5m           # fire once a zone has been open 5 minutes
+      # repeat: 30m       # and again every 30 minutes while it stays open
+      exclude_zones: [11]
+      command: [/usr/local/bin/notify-left-open]
+```
+
+Use one hook per threshold (say `5m` and `15m`); each gets its own
+`after` in the payload (`fields.After`, in seconds, or `DSC_FIELD_AFTER`).
+Times count from when the zone opened, so they survive restarts with
+`panel.state_file`; a restart doesn't repeat an alert that already fired.
+Nothing fires while the IT-100 is disconnected, or for 30 seconds after it
+reconnects, until its status report has said which zones are still open.
+
 ## Using the libraries
 
 | Package | |

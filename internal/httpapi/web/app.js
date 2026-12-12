@@ -584,6 +584,10 @@ function describe(a) {
     case "special_opening": return `${p} disarmed (special)`;
     case "partial_closing": return `${p} armed with zones bypassed`;
     case "invalid_access_code": return `Invalid access code${p ? " on " + p : ""}`;
+    case "zone_left_open": {
+      const m = Math.round((a.fields?.OpenFor || 0) / 60);
+      return `${z} left open${m ? ` ${a.fields?.SinceKnown === false ? "at least " : ""}${m < 120 ? m + " min" : Math.round(m / 60) + " h"}` : ""}`;
+    }
     case "link_up": return "IT-100 connected";
     case "link_down": return `IT-100 disconnected${a.fields?.Error ? " (" + a.fields.Error + ")" : ""}`;
   }

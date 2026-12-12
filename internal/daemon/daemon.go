@@ -52,11 +52,13 @@ type Daemon struct {
 	client *it100.Client
 	bus    *eventbus.Bus
 	hooks  *hooks.Runner
-	view   *view.Service
-	http   *httpapi.Server    // nil when http.listen is empty
-	grpc   *grpcapi.Server    // nil when grpc.listen is empty
-	mqtt   *mqttbridge.Bridge // nil when mqtt.broker is empty
-	mcp    *mcpapi.Server     // nil when mcp.enabled is false
+	// leftOpen raises zone_left_open events for the hooks that ask for them.
+	leftOpen *hooks.LeftOpen
+	view     *view.Service
+	http     *httpapi.Server    // nil when http.listen is empty
+	grpc     *grpcapi.Server    // nil when grpc.listen is empty
+	mqtt     *mqttbridge.Bridge // nil when mqtt.broker is empty
+	mcp      *mcpapi.Server     // nil when mcp.enabled is false
 	// stateDirty signals saveState; nil when panel.state_file is empty.
 	stateDirty chan struct{}
 }
@@ -85,6 +87,7 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 	d.panel = panel.New(panelOpts...)
 	d.bus = eventbus.NewBus(d.log.Named("bus"))
 	d.hooks = hooks.New(cfg.Hooks, d.log.Named("hooks"))
+	d.leftOpen = hooks.NewLeftOpen(cfg.Hooks, d.bus.Publish, d.log.Named("hooks"))
 
 	dialer := opts.Dialer
 	clientOpts := []it100.Option{
@@ -170,6 +173,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	hookEvents := d.bus.Subscribe("hooks", 256)
 	g.Go(func() error { return d.hooks.Run(ctx, hookEvents) })
+	leftOpenEvents := d.bus.Subscribe("left-open", 256)
+	g.Go(func() error { return d.leftOpen.Run(ctx, leftOpenEvents) })
 	g.Go(func() error { return d.client.Run(ctx) })
 	g.Go(func() error { return d.view.Run(ctx) })
 	if d.stateDirty != nil {
@@ -206,6 +211,7 @@ func (d *Daemon) Reload(next *config.Config) {
 		d.bus.Publish(eventbus.Event{Time: time.Now(), Changes: changes})
 	}
 	d.hooks.SetConfig(next.Hooks)
+	d.leftOpen.SetConfig(next.Hooks)
 	if d.http != nil {
 		d.http.SetToken(next.HTTP.Token)
 	}

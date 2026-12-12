@@ -61,3 +61,16 @@ func TestHistoryRing(t *testing.T) {
 		t.Errorf("link activity = %+v", h[2])
 	}
 }
+
+func TestLeftOpenActivity(t *testing.T) {
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	a, ok := NewActivity(eventbus.Event{
+		Time: now, Zone: 3, ZoneName: "Back Door",
+		LeftOpen: &eventbus.LeftOpen{Since: now.Add(-5 * time.Minute), SinceKnown: true, After: 5 * time.Minute},
+	})
+	if !ok || a.Event != "zone_left_open" || a.Title != "Zone Left Open" || a.Code != 0 ||
+		a.Severity != eventbus.SeverityInfo || a.ZoneName != "Back Door" ||
+		a.Fields["OpenFor"] != 300 || a.Fields["After"] != 300 || a.Fields["SinceKnown"] != true {
+		t.Errorf("activity = %+v, %v", a, ok)
+	}
+}

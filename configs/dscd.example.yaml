@@ -134,6 +134,18 @@ hooks:
       command: [/usr/local/bin/notify-alarm]
       timeout: 30s
 
+    # zone_left_open is raised by dscd itself when a zone has stayed open
+    # for "after", then every "repeat" (optional) while it stays open. The
+    # payload's fields include OpenFor and After (seconds) and SinceKnown
+    # (false if the zone was already open when dscd started, with no saved
+    # state). It can't share a hook with other events, and takes zones and
+    # exclude_zones but not partitions. exclude_zones works for every hook.
+    - events: [zone_left_open]
+      after: 5m
+      # repeat: 30m
+      exclude_zones: [11]
+      command: [/usr/local/bin/notify-left-open]
+
   # URLs to POST each matching event to, as JSON.
   webhooks:
     - events: [partition_armed, partition_disarmed]

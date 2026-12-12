@@ -40,7 +40,10 @@ func TestExampleConfig(t *testing.T) {
 	if c.Panel.Names.Zones[2] != "Back Door" || c.Panel.Names.Partitions[2] != "Garage" || c.Panel.Names.Users[40] != "Guest" {
 		t.Errorf("names = %+v", c.Panel.Names)
 	}
-	if len(c.Hooks.Exec) != 1 || c.Hooks.Exec[0].Timeout != 30*time.Second || c.Hooks.Exec[0].Command[0] != "/usr/local/bin/notify-alarm" {
+	if lo := c.Hooks.Exec[len(c.Hooks.Exec)-1]; !lo.LeftOpen() || lo.After != 5*time.Minute || lo.ZoneOK(11) {
+		t.Errorf("left-open hook = %+v", lo)
+	}
+	if len(c.Hooks.Exec) != 2 || c.Hooks.Exec[0].Timeout != 30*time.Second || c.Hooks.Exec[0].Command[0] != "/usr/local/bin/notify-alarm" {
 		t.Errorf("exec hooks = %+v", c.Hooks.Exec)
 	}
 	want := []protocol.Code{protocol.CodeZoneAlarm, protocol.CodeDuressAlarm, protocol.CodePartitionInAlarm}
@@ -266,5 +269,51 @@ func TestMQTT(t *testing.T) {
 	}
 	if c.Redacted().MQTT.Password != "<redacted>" {
 		t.Error("password not redacted")
+	}
+}
+
+func TestLeftOpenHooks(t *testing.T) {
+	c, err := Load(write(t, "dscd.yaml", `
+serial: {device: /dev/x}
+hooks:
+  exec:
+    - {events: [zone_left_open], after: 5m, exclude_zones: [11], command: [/bin/true]}
+  webhooks:
+    - {events: [zone_left_open], after: 15m, repeat: 1h, url: "https://x"}
+`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.Hooks.Exec[0]
+	if !h.LeftOpen() || h.After != 5*time.Minute || h.ZoneOK(11) || !h.ZoneOK(3) || len(h.Codes()) != 0 {
+		t.Errorf("exec hook = %+v", h)
+	}
+	if w := c.Hooks.Webhooks[0]; w.After != 15*time.Minute || w.Repeat != time.Hour {
+		t.Errorf("webhook = %+v", w)
+	}
+
+	_, err = Load(write(t, "dscd.yaml", `
+serial: {device: /dev/x}
+hooks:
+  exec:
+    - {events: [zone_left_open, zone_open], after: 5m, command: [/bin/true]}
+    - {events: [zone_left_open], command: [/bin/true]}
+    - {events: [zone_open], after: 5m, command: [/bin/true]}
+    - {events: [zone_left_open], after: 5m, repeat: -1m, partitions: [1], exclude_zones: [65], command: [/bin/true]}
+`), nil)
+	if err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	for _, want := range []string{
+		"hooks.exec[0].events: zone_left_open can't be combined",
+		"hooks.exec[1].after: zone_left_open needs a duration",
+		"hooks.exec[2].after: only for events: [zone_left_open]",
+		"hooks.exec[3].repeat",
+		"hooks.exec[3].partitions",
+		"hooks.exec[3].exclude_zones: 65",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error doesn't mention %q:\n%v", want, err)
+		}
 	}
 }

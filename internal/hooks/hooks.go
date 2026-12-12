@@ -42,7 +42,7 @@ type Payload struct {
 // NewPayload describes e.
 func NewPayload(e eventbus.Event) Payload {
 	return Payload{
-		Time: e.Time, Event: e.Name(), Code: int(e.Code()), Title: e.Code().Title(),
+		Time: e.Time, Event: e.Name(), Code: int(e.Code()), Title: e.Title(),
 		Zone: e.Zone, ZoneName: e.ZoneName,
 		Partition: e.Partition, PartitionName: e.PartitionName,
 		User: e.User, UserName: e.UserName,
@@ -118,7 +118,7 @@ func (r *Runner) Run(ctx context.Context, sub *eventbus.Subscription) error {
 			}
 			e = ev
 		}
-		if e.Message == nil {
+		if e.Message == nil && e.LeftOpen == nil {
 			continue
 		}
 		hooks := r.hooks.Load()
@@ -166,13 +166,17 @@ func (r *Runner) start(ctx context.Context, wg *sync.WaitGroup, f func(context.C
 }
 
 func matches(f config.Filter, e eventbus.Event) bool {
+	if l := e.LeftOpen; l != nil || f.LeftOpen() {
+		// zone_left_open hooks match only the events of their own schedule.
+		return l != nil && f.LeftOpen() && f.After == l.After && f.Repeat == l.Repeat && f.ZoneOK(e.Zone)
+	}
 	if e.Report && !f.StatusReports {
 		return false
 	}
 	if codes := f.Codes(); len(codes) > 0 && !slices.Contains(codes, e.Code()) {
 		return false
 	}
-	if len(f.Zones) > 0 && !slices.Contains(f.Zones, e.Zone) {
+	if !f.ZoneOK(e.Zone) {
 		return false
 	}
 	if len(f.Partitions) > 0 && !slices.Contains(f.Partitions, e.Partition) {

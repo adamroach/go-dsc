@@ -93,9 +93,13 @@ func SeverityOf(c protocol.Code) Severity {
 }
 
 // Severity returns the event's severity. Link events are SeverityTrouble
-// when the link goes down and SeverityInfo when it comes up; status-report
+// when the link goes down and SeverityInfo when it comes up; zone_left_open
+// is SeverityInfo; status-report
 // restatements are SeverityDebug.
 func (e Event) Severity() Severity {
+	if e.LeftOpen != nil {
+		return SeverityInfo
+	}
 	if e.Link != nil {
 		if e.Link.Up {
 			return SeverityInfo

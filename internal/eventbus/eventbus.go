@@ -27,6 +27,9 @@ type Event struct {
 	Changes []panel.Change
 	// Link is set for link events.
 	Link *Link
+	// LeftOpen is set for zone_left_open events, which dscd raises itself
+	// when a zone stays open for a configured time.
+	LeftOpen *LeftOpen
 	// Report is true when Message only restated or first established
 	// state, as the messages of a status report (requested after every
 	// connect) do, rather than reporting a change.
@@ -44,7 +47,22 @@ type Link struct {
 	Error string
 }
 
-// Code returns the message's code, or 0 for a link event.
+// LeftOpen describes a zone that has stayed open for a hook's "after" time
+// (and, with Repeat, every Repeat after that).
+type LeftOpen struct {
+	// Since is when the zone opened. When SinceKnown is false, dscd didn't
+	// know (the zone was already open when it started, with no saved
+	// state), and Since is when dscd first saw it open.
+	Since      time.Time
+	SinceKnown bool
+	// After and Repeat are the schedule that fired, from hook config.
+	After, Repeat time.Duration
+}
+
+// EventZoneLeftOpen is the name of LeftOpen events.
+const EventZoneLeftOpen = "zone_left_open"
+
+// Code returns the message's code, or 0 for a link or zone_left_open event.
 func (e Event) Code() protocol.Code {
 	if e.Message == nil {
 		return 0
@@ -56,6 +74,16 @@ func (e Event) Code() protocol.Code {
 // {"Zone": 3}. It is empty for a link event.
 func (e Event) Fields() map[string]any {
 	out := map[string]any{}
+	if l := e.LeftOpen; l != nil {
+		out["OpenFor"] = int(e.Time.Sub(l.Since).Seconds())
+		out["After"] = int(l.After.Seconds())
+		if l.Repeat > 0 {
+			out["Repeat"] = int(l.Repeat.Seconds())
+		}
+		out["Since"] = l.Since.Format(time.RFC3339)
+		out["SinceKnown"] = l.SinceKnown
+		return out
+	}
 	lv, ok := e.Message.(slog.LogValuer)
 	if !ok {
 		return out
@@ -131,9 +159,12 @@ func isReport(c protocol.Code, changes []panel.Change) bool {
 	return true
 }
 
-// Name returns the event's snake-case name, e.g. "zone_open", or "link_up"
-// and "link_down" for link events.
+// Name returns the event's snake-case name, e.g. "zone_open", "link_up"
+// and "link_down" for link events, or "zone_left_open".
 func (e Event) Name() string {
+	if e.LeftOpen != nil {
+		return EventZoneLeftOpen
+	}
 	if e.Link != nil {
 		if e.Link.Up {
 			return "link_up"
@@ -141,6 +172,18 @@ func (e Event) Name() string {
 		return "link_down"
 	}
 	return SnakeCase(e.Code().String())
+}
+
+// Title returns a title for people, e.g. "Zone Open". Link events have
+// none.
+func (e Event) Title() string {
+	if e.LeftOpen != nil {
+		return "Zone Left Open"
+	}
+	if e.Message == nil {
+		return ""
+	}
+	return e.Code().Title()
 }
 
 // SnakeCase converts a Go name such as "ZoneOpen" or "TLMLine1Trouble" to

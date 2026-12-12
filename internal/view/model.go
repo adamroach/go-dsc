@@ -251,7 +251,7 @@ func NewLink(l *eventbus.Link, t time.Time) Link {
 // NewActivity returns the feed entry for e, or false if e isn't for
 // people.
 func NewActivity(e eventbus.Event) (Activity, bool) {
-	if e.Message == nil && e.Link == nil {
+	if e.Message == nil && e.Link == nil && e.LeftOpen == nil {
 		return Activity{}, false // a state change only, such as a rename
 	}
 	sev := e.Severity()
@@ -275,7 +275,7 @@ func NewActivity(e eventbus.Event) (Activity, bool) {
 		return a, true
 	}
 	a.Code = int(e.Code())
-	a.Title = e.Code().Title()
+	a.Title = e.Title()
 	if f := e.Fields(); len(f) > 0 {
 		a.Fields = f
 	}
