@@ -1,7 +1,9 @@
 package it100
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -108,11 +110,18 @@ const LongPressDuration = 1500 * time.Millisecond
 
 // PressKeys presses each key in keys on the virtual keypad and releases it
 // with a break (^), as the IT-100 requires. Virtual keypad control must be
-// on (it is by default; see WithVirtualKeypad).
+// on; it is off by default, so pass WithVirtualKeypad(true) to New.
+// Sequences from concurrent calls don't mix. If ctx ends partway, the rest
+// of the keys aren't pressed, but the current one is still released.
 func (c *Client) PressKeys(ctx context.Context, keys string) error {
 	if err := checkKeys(keys); err != nil {
 		return err
 	}
+	unlock, err := c.lockKeys(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range len(keys) {
 		if err := c.press(ctx, keys[i], 0); err != nil {
 			return err
@@ -127,7 +136,22 @@ func (c *Client) LongPress(ctx context.Context, key byte) error {
 	if err := checkKeys(string(key)); err != nil {
 		return err
 	}
+	unlock, err := c.lockKeys(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return c.press(ctx, key, LongPressDuration)
+}
+
+// lockKeys waits for other key sequences to finish.
+func (c *Client) lockKeys(ctx context.Context) (unlock func(), err error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case c.keys <- struct{}{}:
+		return func() { <-c.keys }, nil
+	}
 }
 
 func checkKeys(keys string) error {
@@ -139,21 +163,29 @@ func checkKeys(keys string) error {
 	return nil
 }
 
+// releaseTimeout bounds sending the break after the caller has given up.
+const releaseTimeout = 5 * time.Second
+
 func (c *Client) press(ctx context.Context, key byte, hold time.Duration) error {
-	if err := c.Send(ctx, protocol.KeyPressed{Key: key}); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if key == KeyBreak {
-		return nil
+	err := c.Send(ctx, protocol.KeyPressed{Key: key})
+	if key == KeyBreak || errors.Is(err, ErrDisconnected) || errors.Is(err, ErrStopped) {
+		return err
 	}
-	if hold > 0 {
+	if err == nil && hold > 0 {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			err = ctx.Err()
 		case <-time.After(hold):
 		}
 	}
-	return c.Send(ctx, protocol.KeyPressed{Key: KeyBreak})
+	// Release the key even if ctx has ended or the press wasn't
+	// acknowledged: the panel may have it, and would see it held down.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	return cmp.Or(err, c.Send(rctx, protocol.KeyPressed{Key: KeyBreak}))
 }
 
 // Panic triggers a fire, ambulance or police panic alarm.

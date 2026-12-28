@@ -488,3 +488,58 @@ func TestEventsKeepSessionAliveWithoutAcks(t *testing.T) {
 		}
 	})
 }
+
+// keysReceived returns the keys the Sim got, in order.
+func keysReceived(sim *it100test.Sim) string {
+	var b []byte
+	for _, m := range sim.Received() {
+		if k, ok := m.(protocol.KeyPressed); ok {
+			b = append(b, k.Key)
+		}
+	}
+	return string(b)
+}
+
+func TestCancelledPressReleasesKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := it100test.New()
+		c, _ := start(t, sim, it100.WithVirtualKeypad(true))
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		if err := c.LongPress(ctx, 'a'); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("LongPress = %v", err)
+		}
+		if got := keysReceived(sim); got != "a^" {
+			t.Errorf("keys = %q, want the key released", got)
+		}
+
+		// A press that is already cancelled sends nothing.
+		sim.ClearReceived()
+		if err := c.PressKeys(ctx, "12"); err == nil {
+			t.Error("PressKeys with an ended context succeeded")
+		}
+		if got := keysReceived(sim); got != "" {
+			t.Errorf("keys = %q, want none", got)
+		}
+	})
+}
+
+func TestKeySequencesDontMix(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := it100test.New()
+		c, _ := start(t, sim, it100.WithVirtualKeypad(true))
+		var wg sync.WaitGroup
+		for _, keys := range []string{"1111", "2222"} {
+			wg.Go(func() {
+				if err := c.PressKeys(t.Context(), keys); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		const a, b = "1^1^1^1^", "2^2^2^2^"
+		if got := keysReceived(sim); got != a+b && got != b+a {
+			t.Errorf("keys = %q", got)
+		}
+	})
+}

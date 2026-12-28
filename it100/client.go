@@ -86,6 +86,9 @@ type Client struct {
 	running atomic.Bool
 	up      atomic.Bool
 	probing atomic.Bool
+	// keys is held while a sequence of keys is pressed, so that two
+	// callers' keys don't mix.
+	keys chan struct{}
 
 	mu       sync.Mutex
 	handlers map[uint64]func(protocol.Message)
@@ -124,6 +127,7 @@ func New(d Dialer, opts ...Option) *Client {
 		o:        o,
 		reqs:     make(chan *request),
 		stopped:  make(chan struct{}),
+		keys:     make(chan struct{}, 1),
 		handlers: map[uint64]func(protocol.Message){},
 	}
 }
@@ -385,6 +389,9 @@ func (c *Client) Send(ctx context.Context, m protocol.Message) error {
 }
 
 func (c *Client) send(ctx context.Context, m protocol.Message, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err // the select below could pick sending anyway
+	}
 	req := &request{msg: m, timeout: timeout, done: make(chan error, 1)}
 	select {
 	case <-ctx.Done():
