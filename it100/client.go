@@ -109,6 +109,8 @@ type conn struct {
 
 	ready    atomic.Bool  // startup is done
 	heard    atomic.Int64 // valid frames received
+	start    time.Time    // when the connection was made
+	heardAt  atomic.Int64 // when the last one came: a Duration since start
 	timeouts int          // commands in a row with no answer and nothing heard; used by writeLoop
 }
 
@@ -217,7 +219,7 @@ func (c *Client) session(parent context.Context) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 
-	cn := &conn{rwc: rwc, acks: make(chan protocol.Message, 4), fail: cancel}
+	cn := &conn{rwc: rwc, acks: make(chan protocol.Message, 4), fail: cancel, start: time.Now()}
 	c.flush(rwc)
 
 	var wg sync.WaitGroup
@@ -266,6 +268,7 @@ func (c *Client) readLoop(ctx context.Context, cn *conn) error {
 			level("bad frame from IT-100", "err", err, "frame", fmt.Sprintf("%q", line))
 			continue
 		}
+		cn.heardAt.Store(int64(time.Since(cn.start)))
 		cn.heard.Add(1)
 		c.o.logger.Debug("received", "msg", m)
 
@@ -325,23 +328,22 @@ func (c *Client) keepAlive(ctx context.Context, cn *conn) {
 	if c.o.keepAlive <= 0 {
 		return
 	}
-	t := time.NewTicker(c.o.keepAlive)
+	t := time.NewTimer(c.o.keepAlive)
 	defer t.Stop()
-	heard := cn.heard.Load()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		if n := cn.heard.Load(); n != heard {
-			heard = n
-			continue
+		silent := time.Since(cn.start) - time.Duration(cn.heardAt.Load())
+		if silent >= c.o.keepAlive {
+			// After an unanswered poll, try again at once.
+			for ctx.Err() == nil && errors.Is(c.Send(ctx, protocol.Poll{}), ErrAckTimeout) {
+			}
+			silent = 0
 		}
-		// Don't wait for the next tick after an unanswered poll.
-		for ctx.Err() == nil && errors.Is(c.Send(ctx, protocol.Poll{}), ErrAckTimeout) {
-		}
-		heard = cn.heard.Load()
+		t.Reset(c.o.keepAlive - silent)
 	}
 }
 

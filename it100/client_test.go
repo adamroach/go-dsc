@@ -452,7 +452,7 @@ func TestSilentModuleReconnects(t *testing.T) {
 
 		// The module goes silent with the connection still open.
 		sim.SetUnresponsive(true)
-		time.Sleep(90 * time.Second)
+		time.Sleep(40 * time.Second) // 30s of silence, then three polls of 2s
 		if c.Connected() {
 			t.Error("still connected to a silent IT-100")
 		}
