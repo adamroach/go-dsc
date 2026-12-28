@@ -1,5 +1,10 @@
 # go-dsc
 
+> [!WARNING]
+> This codebase has been written by Claude with some supervision, and the code has
+> been superficially tested to work as intended; but it has not yet been reviewed
+> by a human. Use your judgement regarding how you decide to use this code.
+
 Go software for DSC PowerSeries alarm panels connected through a DSC
 **IT-100** integration module. There are two parts:
 
