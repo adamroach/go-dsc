@@ -65,6 +65,9 @@ var (
 	// ErrDisconnected means the connection failed while a command was
 	// outstanding.
 	ErrDisconnected = errors.New("it100: connection lost")
+	// ErrNotResponding is why a session ended when the connection stayed
+	// open but the IT-100 stopped answering.
+	ErrNotResponding = errors.New("it100: the IT-100 stopped responding")
 	// ErrStopped means Run has returned.
 	ErrStopped = errors.New("it100: client stopped")
 )
@@ -99,7 +102,16 @@ type request struct {
 type conn struct {
 	rwc  io.ReadWriteCloser
 	acks chan protocol.Message
+	fail context.CancelCauseFunc // ends the session
+
+	ready    atomic.Bool  // startup is done
+	heard    atomic.Int64 // valid frames received
+	timeouts int          // commands in a row with no answer and nothing heard; used by writeLoop
 }
+
+// maxTimeouts is how many commands in a row the IT-100 may leave
+// unanswered, sending nothing else either, before the client reconnects.
+const maxTimeouts = 3
 
 // New returns a client that connects with d. Call Run to start it.
 func New(d Dialer, opts ...Option) *Client {
@@ -201,7 +213,7 @@ func (c *Client) session(parent context.Context) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 
-	cn := &conn{rwc: rwc, acks: make(chan protocol.Message, 4)}
+	cn := &conn{rwc: rwc, acks: make(chan protocol.Message, 4), fail: cancel}
 	c.flush(rwc)
 
 	var wg sync.WaitGroup
@@ -212,7 +224,9 @@ func (c *Client) session(parent context.Context) error {
 			cancel(fmt.Errorf("startup: %w", err))
 			return
 		}
+		cn.ready.Store(true)
 		c.setUp(true, nil)
+		wg.Go(func() { c.keepAlive(ctx, cn) })
 		c.syncTimeLoop(ctx)
 	})
 
@@ -248,6 +262,7 @@ func (c *Client) readLoop(ctx context.Context, cn *conn) error {
 			level("bad frame from IT-100", "err", err, "frame", fmt.Sprintf("%q", line))
 			continue
 		}
+		cn.heard.Add(1)
 		c.o.logger.Debug("received", "msg", m)
 
 		switch m := m.(type) {
@@ -279,7 +294,50 @@ func (c *Client) writeLoop(ctx context.Context, cn *conn) {
 			return
 		case req = <-c.reqs:
 		}
-		req.done <- c.exchange(ctx, cn, req)
+		heard := cn.heard.Load()
+		err := c.exchange(ctx, cn, req)
+		req.done <- err
+		// Startup has its own error handling: it expects silence while it
+		// looks for the module's speed.
+		if !cn.ready.Load() {
+			continue
+		}
+		if !errors.Is(err, ErrAckTimeout) || cn.heard.Load() != heard {
+			cn.timeouts = 0
+			continue
+		}
+		if cn.timeouts++; cn.timeouts >= maxTimeouts {
+			cn.fail(ErrNotResponding)
+			return
+		}
+	}
+}
+
+// keepAlive polls the IT-100 when nothing has arrived for a while, so that
+// one that has gone silent on an open connection (lost power, a cable
+// pulled behind a serial adapter) is noticed. writeLoop ends the session
+// when polls go unanswered.
+func (c *Client) keepAlive(ctx context.Context, cn *conn) {
+	if c.o.keepAlive <= 0 {
+		return
+	}
+	t := time.NewTicker(c.o.keepAlive)
+	defer t.Stop()
+	heard := cn.heard.Load()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if n := cn.heard.Load(); n != heard {
+			heard = n
+			continue
+		}
+		// Don't wait for the next tick after an unanswered poll.
+		for ctx.Err() == nil && errors.Is(c.Send(ctx, protocol.Poll{}), ErrAckTimeout) {
+		}
+		heard = cn.heard.Load()
 	}
 }
 

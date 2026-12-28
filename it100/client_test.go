@@ -438,3 +438,53 @@ func TestAccessCodePadding(t *testing.T) {
 		}
 	})
 }
+
+func TestSilentModuleReconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := it100test.New()
+		c, rec := start(t, sim)
+
+		// Idle but answering polls: the session stays up.
+		time.Sleep(time.Hour)
+		if !c.Connected() || sim.Dials() != 1 {
+			t.Fatalf("idle session: connected=%v, dials=%d", c.Connected(), sim.Dials())
+		}
+
+		// The module goes silent with the connection still open.
+		sim.SetUnresponsive(true)
+		time.Sleep(90 * time.Second)
+		if c.Connected() {
+			t.Error("still connected to a silent IT-100")
+		}
+
+		// Once it answers again, the client reconnects and asks for status.
+		sim.ClearReceived()
+		sim.SetUnresponsive(false)
+		time.Sleep(3 * time.Minute)
+		if !c.Connected() || !slices.Contains(sim.Received(), protocol.Message(protocol.StatusRequest{})) {
+			t.Error("didn't recover after the IT-100 came back")
+		}
+		if !slices.Equal(rec.states, []bool{true, false, true}) {
+			t.Errorf("states = %v", rec.states)
+		}
+	})
+}
+
+func TestEventsKeepSessionAliveWithoutAcks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := it100test.New()
+		c, _ := start(t, sim)
+		// Commands go unanswered but events still arrive: reconnecting
+		// would lose the events.
+		sim.SetUnresponsive(true)
+		for i := range 20 {
+			go c.RequestStatus(t.Context())
+			time.Sleep(time.Second)
+			sim.Send(protocol.ZoneOpen{Zone: i%64 + 1})
+			time.Sleep(2 * time.Second)
+		}
+		if !c.Connected() || sim.Dials() != 1 {
+			t.Errorf("connected=%v, dials=%d", c.Connected(), sim.Dials())
+		}
+	})
+}

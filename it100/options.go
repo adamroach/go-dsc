@@ -14,6 +14,7 @@ type options struct {
 	ackTimeout    time.Duration
 	minBackoff    time.Duration
 	maxBackoff    time.Duration
+	keepAlive     time.Duration
 	baud          int
 	timeSync      time.Duration
 	location      *time.Location
@@ -28,6 +29,7 @@ func defaultOptions() options {
 		ackTimeout: 2 * time.Second,
 		minBackoff: time.Second,
 		maxBackoff: time.Minute,
+		keepAlive:  30 * time.Second,
 		location:   time.Local,
 	}
 }
@@ -47,6 +49,14 @@ func WithAckTimeout(d time.Duration) Option {
 // and doubles after each failure up to max. The defaults are 1s and 1m.
 func WithBackoff(min, max time.Duration) Option {
 	return func(o *options) { o.minBackoff, o.maxBackoff = min, max }
+}
+
+// WithKeepAlive sets how long the IT-100 may be silent before the client
+// polls it. If it leaves several polls unanswered, the client reconnects.
+// The default is 30s; 0 turns polling off, and then an IT-100 that loses
+// power behind an open connection isn't noticed until commands fail.
+func WithKeepAlive(d time.Duration) Option {
+	return func(o *options) { o.keepAlive = d }
 }
 
 // WithBaudRate makes the client keep the IT-100 at bps (9600, 19200, 38400,
