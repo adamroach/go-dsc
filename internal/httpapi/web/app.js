@@ -21,6 +21,7 @@ const ui = {
   authRequired: false,
 };
 let source = null;
+let reconnectTimer = 0;
 
 // DOM helpers.
 
@@ -178,19 +179,29 @@ $("logout-btn").addEventListener("click", async () => {
 async function connect() {
   try {
     ui.activity = (await api("api/v1/activity")).reverse();
-  } catch { /* the stream still works */ }
+  } catch (e) {
+    if (e.status === 401) return; // api has asked for the login
+    /* otherwise the stream may still work */
+  }
   renderActivity();
   if (source) source.close();
   source = new EventSource("api/v1/events");
-  source.onopen = () => { ui.stream = "open"; renderStatus(); };
-  source.onerror = async () => {
+  const mine = source;
+  mine.onopen = () => { ui.stream = "open"; renderStatus(); };
+  mine.onerror = async () => {
     ui.stream = "retrying";
     renderStatus();
+    // EventSource retries a lost connection by itself, but gives up for good
+    // on an HTTP error, such as a proxy's 502 while dscd restarts.
+    if (mine.readyState === EventSource.CLOSED) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => { if (source === mine) connect(); }, 5000);
+    }
     // EventSource can't see a 401; ask whether we're still signed in.
     try {
       const s = await api("api/v1/session");
-      if (s.auth_required && !s.authenticated) showLogin();
-    } catch { /* dscd is down; EventSource keeps retrying */ }
+      if (s.auth_required && !s.authenticated && source === mine) showLogin();
+    } catch { /* dscd is down; we keep retrying */ }
   };
   const on = (name, fn) => source.addEventListener(name, (ev) => fn(JSON.parse(ev.data)));
   on("state", (s) => { ui.state = s; renderAll(); });
