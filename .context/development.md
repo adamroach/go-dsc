@@ -4,6 +4,7 @@
 - Use the `Makefile`, not ad-hoc `go` commands (`make help` lists targets). Add recurring tasks to it, with a `## description`.
   - `make`: every check, then build into `bin/` (gitignored). `make check`: the checks alone.
   - `make fmt` and `make fix` after writing code, so `check` passes. `make tidy` after changing dependencies.
+  - `make release-check VERSION=v0.2.0`: see releasing.md.
   - `make run CMD=<name> ARGS="..."`, `make cover`, `make fuzz FUZZTIME=5m`.
 - Write modern Go: `go fix`'s modernizers are enforced (`for range n`, `min`/`max`, `any`, `errors.AsType`).
 - `.local/` is gitignored, for machine-specific config and secrets.

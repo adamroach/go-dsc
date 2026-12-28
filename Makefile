@@ -6,6 +6,9 @@ PKGS    ?= ./...
 # Code generation tools live in their own module (tools/go.mod).
 TOOL    := $(GO) tool -modfile=$(CURDIR)/tools/go.mod
 
+# Compares the Go API with the last release.
+GORELEASE := golang.org/x/exp/cmd/gorelease@v0.0.0-20261221221335-b60be12c2001
+
 # Every directory under cmd/ is a binary.
 CMDS := $(notdir $(patsubst %/,%,$(wildcard cmd/*/)))
 
@@ -87,6 +90,18 @@ tidy-check: ## Fail if go.mod or go.sum (or tools/go.mod) are not tidy
 
 .PHONY: check
 check: fmt-check fix-check vet tidy-check proto-check test ## Run every check (what CI should run)
+
+.PHONY: release-check
+release-check: ## Check that VERSION can be released: make release-check VERSION=v0.2.0
+	@echo "$(VERSION)" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$$' || \
+		{ echo "VERSION must be semver with a v, such as v0.2.0"; exit 2; }
+	@test -z "$$(git status --porcelain)" || { echo "the working tree isn't clean"; exit 1; }
+	@test "$$(git branch --show-current)" = main || { echo "not on main"; exit 1; }
+	@git fetch -q --tags origin
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" || { echo "main and origin/main differ"; exit 1; }
+	@! git rev-parse -q --verify "refs/tags/$(VERSION)" >/dev/null || { echo "$(VERSION) already exists"; exit 1; }
+	$(MAKE) check build
+	$(GO) run $(GORELEASE) -version=$(VERSION) $(if $(shell git tag -l 'v*'),,-base=none)
 
 .PHONY: clean
 clean: ## Remove build output

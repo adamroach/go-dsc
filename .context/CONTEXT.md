@@ -12,6 +12,7 @@ Current topics include:
 * [requirements.md](requirements.md) - Goals and design decisions; don't change without the author
 * [architecture.md](architecture.md) - Packages, dependency rules, logging and secrets; read before adding a package or dependency
 * [development.md](development.md) - Make targets, code generation, testing, the simulator, dev machine traps
+* [releasing.md](releasing.md) - How to choose a version and publish a release
 * [it100-protocol.md](it100-protocol.md) - The IT-100 protocol: manual errata, traps, and what our panel really sends
 * [libraries.md](libraries.md) - Design of `protocol`, `transport`, `it100`, `it100test` and `panel`
 * [daemon.md](daemon.md) - dscd's config, event bus, hooks, saved state, logging and systemd unit
