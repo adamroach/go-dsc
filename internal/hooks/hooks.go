@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -102,67 +103,103 @@ func New(cfg config.Hooks, log *zap.Logger) *Runner {
 // running finish.
 func (r *Runner) SetConfig(cfg config.Hooks) { r.hooks.Store(&cfg) }
 
-// Run runs hooks for each event from sub until ctx is done or sub closes,
-// then waits for running hooks, which ctx cancels.
+// job is one hook to run for one event.
+type job struct {
+	event string
+	run   func(context.Context)
+}
+
+// maxQueued is how many hooks for events other than alarms may wait for a
+// slot. Beyond that the oldest are dropped.
+const maxQueued = 1000
+
+// queue holds jobs waiting for a slot. Alarms go first and are never
+// dropped.
+type queue struct{ alarms, others []job }
+
+func (q *queue) empty() bool { return len(q.alarms)+len(q.others) == 0 }
+
+func (q *queue) pop() job {
+	from := &q.others
+	if len(q.alarms) > 0 {
+		from = &q.alarms
+	}
+	j := (*from)[0]
+	*from = (*from)[1:]
+	return j
+}
+
+// Run runs hooks for each event from sub until ctx is done, or until sub
+// closes and every hook has run. Then it waits for running hooks, which
+// ctx cancels.
+//
+// It keeps reading events while hooks wait for a slot, so slow hooks don't
+// fill the subscription's buffer and push alarms out of it.
 func (r *Runner) Run(ctx context.Context, sub *eventbus.Subscription) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	for {
-		var e eventbus.Event
+	var q queue
+	events := sub.C
+	for events != nil || !q.empty() {
+		var slot chan struct{} // nil, so never ready, when nothing waits
+		if !q.empty() {
+			slot = r.sem
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev, ok := <-sub.C:
+		case e, ok := <-events:
 			if !ok {
-				return nil
+				events = nil
+				continue
 			}
-			e = ev
-		}
-		if e.Message == nil && e.LeftOpen == nil {
-			continue
-		}
-		hooks := r.hooks.Load()
-		var execs []config.ExecHook
-		var posts []config.Webhook
-		for _, h := range hooks.Exec {
-			if matches(h.Filter, e) {
-				execs = append(execs, h)
-			}
-		}
-		for _, w := range hooks.Webhooks {
-			if matches(w.Filter, e) {
-				posts = append(posts, w)
-			}
-		}
-		if len(execs)+len(posts) == 0 {
-			continue
-		}
-		payload, err := json.Marshal(NewPayload(e))
-		if err != nil {
-			r.log.Error("encoding event", zap.Error(err))
-			continue
-		}
-		for _, h := range execs {
-			r.start(ctx, &wg, func(ctx context.Context) { r.exec(ctx, h, e, payload) })
-		}
-		for _, w := range posts {
-			r.start(ctx, &wg, func(ctx context.Context) { r.post(ctx, w, e, payload) })
+			r.enqueue(&q, e)
+		case slot <- struct{}{}:
+			j := q.pop()
+			wg.Go(func() {
+				defer func() { <-r.sem }()
+				j.run(ctx)
+			})
 		}
 	}
+	return nil
 }
 
-// start runs f once a slot is free. Waiting for a slot holds up later
-// events, which the bus buffers.
-func (r *Runner) start(ctx context.Context, wg *sync.WaitGroup, f func(context.Context)) {
-	select {
-	case <-ctx.Done():
+// enqueue adds the hooks that want e to q.
+func (r *Runner) enqueue(q *queue, e eventbus.Event) {
+	if e.Message == nil && e.LeftOpen == nil {
 		return
-	case r.sem <- struct{}{}:
 	}
-	wg.Go(func() {
-		defer func() { <-r.sem }()
-		f(ctx)
-	})
+	hooks := r.hooks.Load()
+	var jobs []job
+	var payload []byte // set before any job runs
+	for _, h := range hooks.Exec {
+		if matches(h.Filter, e) {
+			jobs = append(jobs, job{e.Name(), func(ctx context.Context) { r.exec(ctx, h, e, payload) }})
+		}
+	}
+	for _, w := range hooks.Webhooks {
+		if matches(w.Filter, e) {
+			jobs = append(jobs, job{e.Name(), func(ctx context.Context) { r.post(ctx, w, e, payload) }})
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	var err error
+	if payload, err = json.Marshal(NewPayload(e)); err != nil {
+		r.log.Error("encoding event", zap.Error(err))
+		return
+	}
+	if e.Severity() == eventbus.SeverityAlarm {
+		q.alarms = append(q.alarms, jobs...)
+		return
+	}
+	q.others = append(q.others, jobs...)
+	for len(q.others) > maxQueued {
+		r.log.Warn("too many hooks waiting; dropping the oldest", zap.String("event", q.others[0].event))
+		q.others = q.others[1:]
+	}
 }
 
 func matches(f config.Filter, e eventbus.Event) bool {
@@ -176,26 +213,42 @@ func matches(f config.Filter, e eventbus.Event) bool {
 	if codes := f.Codes(); len(codes) > 0 && !slices.Contains(codes, e.Code()) {
 		return false
 	}
-	if !f.ZoneOK(e.Zone) {
+	// An event the hook asks for by name but that has no zone or partition
+	// (duress and panic alarms have neither) passes those filters. A hook
+	// for every event would get unrelated ones that way, so there only
+	// alarms do.
+	pass := len(f.Events) > 0 || e.Severity() == eventbus.SeverityAlarm
+	if !f.ZoneOK(e.Zone) && !(pass && e.Zone == 0) {
 		return false
 	}
-	if len(f.Partitions) > 0 && !slices.Contains(f.Partitions, e.Partition) {
+	if len(f.Partitions) > 0 && !slices.Contains(f.Partitions, e.Partition) && !(pass && e.Partition == 0) {
 		return false
 	}
 	return true
 }
 
-// limitedBuffer keeps the first n bytes written to it.
+// limitedBuffer keeps the first n bytes written to it. The buffer isn't
+// embedded: os/exec would find its ReadFrom and bypass the limit.
 type limitedBuffer struct {
-	bytes.Buffer
-	n int
+	buf bytes.Buffer
+	n   int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if room := b.n - b.Len(); room > 0 {
-		b.Buffer.Write(p[:min(len(p), room)])
+	if room := b.n - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string { return b.buf.String() }
+
+// environ is dscd's environment without the variables that hold secrets.
+func environ() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(config.SecretEnv, k)
+	})
 }
 
 func (r *Runner) exec(ctx context.Context, h config.ExecHook, e eventbus.Event, payload []byte) {
@@ -204,7 +257,7 @@ func (r *Runner) exec(ctx context.Context, h config.ExecHook, e eventbus.Event, 
 
 	cmd := exec.CommandContext(ctx, h.Command[0], h.Command[1:]...)
 	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Env = append(os.Environ(), NewPayload(e).Env()...)
+	cmd.Env = append(environ(), NewPayload(e).Env()...)
 	out := &limitedBuffer{n: 4096}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = time.Second // don't hang on pipes held by grandchildren
@@ -224,7 +277,7 @@ func (r *Runner) exec(ctx context.Context, h config.ExecHook, e eventbus.Event, 
 }
 
 func (r *Runner) post(ctx context.Context, w config.Webhook, e eventbus.Event, payload []byte) {
-	log := r.log.With(zap.String("url", w.URL), zap.String("event", e.Name()))
+	log := r.log.With(zap.String("url", config.RedactURL(w.URL)), zap.String("event", e.Name()))
 	delay := r.retryDelay
 	for attempt := 0; ; attempt++ {
 		err := r.postOnce(ctx, w, payload)
@@ -241,13 +294,23 @@ func (r *Runner) post(ctx context.Context, w config.Webhook, e eventbus.Event, p
 			return
 		}
 		log.Debug("webhook failed; retrying", zap.Error(err), zap.Duration("in", delay))
-		select {
-		case <-ctx.Done():
+		if !r.sleep(ctx, delay) {
 			return
-		case <-time.After(delay):
 		}
 		delay *= 2
 	}
+}
+
+// sleep waits for d, letting another hook use the caller's slot meanwhile.
+// It reports false if ctx ended.
+func (r *Runner) sleep(ctx context.Context, d time.Duration) bool {
+	<-r.sem
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+	r.sem <- struct{}{} // the caller releases it
+	return ctx.Err() == nil
 }
 
 type statusError struct{ code int }
@@ -268,6 +331,10 @@ func (r *Runner) postOnce(ctx context.Context, w config.Webhook, payload []byte)
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
+		// The *url.Error around it has the whole URL, which may hold a key.
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			return ue.Err
+		}
 		return err
 	}
 	defer resp.Body.Close()

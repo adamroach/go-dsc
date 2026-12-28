@@ -197,6 +197,8 @@ type Filter struct {
 	// code ("609").
 	Events []string `mapstructure:"events"`
 	// Zones and Partitions restrict events that carry a zone or partition.
+	// Events without one pass if Events names them or they are alarms:
+	// duress and panic alarms, for example, have neither.
 	// ExcludeZones drops events for those zones.
 	Zones        []int `mapstructure:"zones"`
 	ExcludeZones []int `mapstructure:"exclude_zones"`
@@ -627,7 +629,28 @@ func (f Filter) Codes() []protocol.Code {
 
 const redacted = "<redacted>"
 
-// Redacted returns a copy with access codes and webhook headers replaced,
+// SecretEnv lists the environment variables that may hold secrets. Hooks
+// don't inherit them.
+var SecretEnv = []string{
+	"DSC_PANEL_ACCESS_CODES_DEFAULT", "DSC_HTTP_TOKEN", "DSC_GRPC_TOKEN", "DSC_MQTT_PASSWORD", "DSC_MQTT_BROKER",
+}
+
+// RedactURL returns the scheme and host of a URL, for logs. The rest often
+// holds a key (IFTTT and Slack webhooks) or a password.
+func RedactURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return redacted
+	}
+	out := u.Scheme + "://" + u.Host
+	if u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
+		out += "/" + redacted
+	}
+	return out
+}
+
+// Redacted returns a copy with access codes, tokens, passwords, webhook
+// headers and the private parts of URLs replaced,
 // safe to print or log.
 func (c Config) Redacted() Config {
 	r := c
@@ -649,6 +672,9 @@ func (c Config) Redacted() Config {
 	if r.MQTT.Password != "" {
 		r.MQTT.Password = redacted
 	}
+	if r.MQTT.Broker != "" {
+		r.MQTT.Broker = RedactURL(r.MQTT.Broker)
+	}
 	r.Hooks.Webhooks = make([]Webhook, len(c.Hooks.Webhooks))
 	for i, w := range c.Hooks.Webhooks {
 		if len(w.Headers) > 0 {
@@ -658,6 +684,7 @@ func (c Config) Redacted() Config {
 			}
 			w.Headers = h
 		}
+		w.URL = RedactURL(w.URL)
 		r.Hooks.Webhooks[i] = w
 	}
 	return r

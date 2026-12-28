@@ -127,8 +127,11 @@ hooks:
 
   # Programs to run. They are run directly, not through a shell. Each gets
   # the event as JSON on stdin and as environment variables: DSC_EVENT
-  # (e.g. ZoneOpen), DSC_CODE (609), DSC_ZONE, DSC_ZONE_NAME, DSC_PARTITION,
+  # (e.g. zone_open), DSC_CODE (609), DSC_ZONE, DSC_ZONE_NAME, DSC_PARTITION,
   # DSC_PARTITION_NAME, DSC_USER, DSC_USER_NAME, ...
+  # zones and partitions limit a hook to those numbers. Events that have
+  # neither (duress_alarm, panic_key_alarm, ...) still run it if "events"
+  # lists them. When slots are full, alarms go ahead of other events.
   exec:
     - events: [zone_alarm, duress_alarm, partition_in_alarm]
       command: [/usr/local/bin/notify-alarm]

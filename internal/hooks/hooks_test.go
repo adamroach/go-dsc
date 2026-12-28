@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -240,5 +241,150 @@ func TestStatusReportsSkipped(t *testing.T) {
 	}
 	if _, err := os.Stat(loud); err != nil {
 		t.Error("status_reports: true didn't run the hook")
+	}
+}
+
+func TestAlarmsWithoutPartitionPassFilters(t *testing.T) {
+	f := config.Filter{Events: []string{"zone_alarm", "duress_alarm", "panic_key_alarm"}, Partitions: []int{1}}
+	all := config.Filter{Partitions: []int{1}, Zones: []int{3}}
+	for _, tc := range []struct {
+		name string
+		f    config.Filter
+		m    protocol.Message
+		want bool
+	}{
+		{"duress", f, protocol.DuressAlarm{}, true},
+		{"panic key", f, protocol.PanicKeyAlarm{}, true},
+		{"alarm in partition 1", f, protocol.ZoneAlarm{Partition: 1, Zone: 3}, true},
+		{"alarm in partition 2", f, protocol.ZoneAlarm{Partition: 2, Zone: 3}, false},
+		{"not listed", f, protocol.FireKeyAlarm{}, false},
+		{"any event: duress", all, protocol.DuressAlarm{}, true},
+		{"any event: LCD", all, protocol.LCDUpdate{}, false},
+		{"any event: another zone", all, protocol.ZoneAlarm{Partition: 1, Zone: 4}, false},
+	} {
+		if got := matches(tc.f, event(tc.m)); got != tc.want {
+			t.Errorf("%s: matches = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestBusyHooksDontLoseAlarms fills the subscription many times over while
+// a slow hook holds the only slot.
+func TestBusyHooksDontLoseAlarms(t *testing.T) {
+	dir := t.TempDir()
+	out, order := filepath.Join(dir, "alarm"), filepath.Join(dir, "order")
+	cfg := config.Hooks{MaxConcurrent: 1, Exec: []config.ExecHook{
+		{Events: []string{"zone_open"}, Command: []string{"sh", "-c", `sleep 0.3; echo open >> "$0"`, order}, Timeout: 5 * time.Second},
+		{Events: []string{"zone_alarm"}, Command: []string{"sh", "-c", `echo alarm >> "$1"; touch "$0"`, out, order}, Timeout: 5 * time.Second},
+	}}
+	r := New(cfg, zap.NewNop())
+	bus := eventbus.NewBus(zap.NewNop())
+	sub := bus.Subscribe("hooks", 16)
+	done := make(chan error)
+	go func() { done <- r.Run(t.Context(), sub) }()
+	bus.Publish(event(protocol.ZoneOpen{Zone: 1}))
+	bus.Publish(event(protocol.ZoneOpen{Zone: 2}))
+	for range 40 {
+		for range 8 {
+			bus.Publish(event(protocol.LEDStatus{}))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	bus.Publish(event(protocol.ZoneAlarm{Partition: 1, Zone: 3}))
+	bus.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if sub.Dropped() != 0 {
+		t.Errorf("dropped %d events", sub.Dropped())
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Error("the alarm hook didn't run")
+	}
+	// The alarm goes ahead of the second zone_open.
+	if b, _ := os.ReadFile(order); string(b) != "open\nalarm\nopen\n" {
+		t.Errorf("order = %q", b)
+	}
+}
+
+func TestRetryDelayFreesSlot(t *testing.T) {
+	failed := make(chan struct{}, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		failed <- struct{}{}
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "ran")
+	cfg := config.Hooks{
+		MaxConcurrent: 1,
+		Exec:          []config.ExecHook{{Events: []string{"zone_alarm"}, Command: []string{"touch", out}, Timeout: 5 * time.Second}},
+		Webhooks:      []config.Webhook{{Events: []string{"zone_open"}, URL: srv.URL, Timeout: 5 * time.Second, Retries: 1}},
+	}
+	r := New(cfg, zap.NewNop())
+	r.retryDelay = time.Minute
+	bus := eventbus.NewBus(zap.NewNop())
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	sub := bus.Subscribe("hooks", 16)
+	go func() { done <- r.Run(ctx, sub) }()
+	bus.Publish(event(protocol.ZoneOpen{Zone: 1}))
+	<-failed
+	bus.Publish(event(protocol.ZoneAlarm{Partition: 1, Zone: 3}))
+	ran := false
+	for range 300 {
+		if _, err := os.Stat(out); err == nil {
+			ran = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ran {
+		t.Error("a webhook waiting to retry blocked the alarm hook")
+	}
+	cancel()
+	<-done
+}
+
+func TestExecHookOutputLimited(t *testing.T) {
+	cfg := config.Hooks{MaxConcurrent: 1, Exec: []config.ExecHook{
+		{Command: []string{"sh", "-c", "head -c 100000 /dev/zero | tr '\\0' x"}, Timeout: 10 * time.Second},
+	}}
+	logs := run(t, cfg, event(protocol.ZoneOpen{Zone: 3}))
+	ran := logs.FilterMessage("exec hook ran").All()
+	if len(ran) != 1 {
+		t.Fatalf("logs = %v", logs.All())
+	}
+	if n := len(ran[0].ContextMap()["output"].(string)); n != 4096 {
+		t.Errorf("logged %d bytes of output, want 4096", n)
+	}
+}
+
+func TestHookSecretsStayPrivate(t *testing.T) {
+	for _, k := range config.SecretEnv {
+		t.Setenv(k, "s3cret-value")
+	}
+	t.Setenv("DSC_SERVER", "kept:1") // a hook may run dsc
+	out := filepath.Join(t.TempDir(), "env")
+	cfg := config.Hooks{
+		MaxConcurrent: 1,
+		Exec:          []config.ExecHook{{Command: []string{"sh", "-c", `env > "$0"`, out}, Timeout: 10 * time.Second}},
+		// Nothing listens on port 1, so delivery fails with a *url.Error.
+		Webhooks: []config.Webhook{{URL: "http://127.0.0.1:1/trigger/s3cret-key?k=s3cret-q", Timeout: time.Second}},
+	}
+	logs := run(t, cfg, event(protocol.ZoneOpen{Zone: 3}))
+	env, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(env), "s3cret") || !strings.Contains(string(env), "DSC_SERVER=kept:1") {
+		t.Errorf("hook environment:\n%s", env)
+	}
+	if logs.FilterMessage("webhook failed").Len() != 1 {
+		t.Errorf("logs = %v", logs.All())
+	}
+	for _, l := range logs.All() {
+		if s := fmt.Sprint(l.Message, l.ContextMap()); strings.Contains(s, "s3cret") {
+			t.Errorf("secret logged: %s", s)
+		}
 	}
 }
