@@ -37,5 +37,5 @@ Rules:
 - API behavior goes in `internal/view`, not in one of the servers.
 - Public libraries never log globally and never import zap. They take a `*slog.Logger` option (default: discard). The daemon
   hands them `slog.New(zapslog.NewHandler(logger.Core()))`, so all output goes through zap.
-- Never log a `protocol.Message` with `zap.Any`: it reflects over the struct and prints access codes. Use `logging.Message`
-  or `zap.Stringer`; messages' `String` and `LogValue` redact.
+- Never log a `protocol.Message` with `zap.Any`: it reflects over the struct. Use `logging.Message`
+  or `zap.Stringer`: pressed keys and `Raw` data are only redacted by messages' `String` and `LogValue`.

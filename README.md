@@ -88,7 +88,8 @@ Settings come from the YAML file, then `DSC_*` environment variables
 
 Access codes, tokens and passwords are secrets. Each can be given in a
 file (`default_file`, `token_file`, `password_file`) or an environment
-variable instead of the config file. dscd never logs them.
+variable instead of the config file. dscd never logs them. Put access codes
+in quotes: YAML reads an unquoted `012345` as a different number.
 
 ### Web dashboard and REST API
 
@@ -106,7 +107,9 @@ variable instead of the config file. dscd never logs them.
 
 Set `http.token` to require a token. It is required for any address other
 than loopback, and use TLS (`cert_file`, `key_file`) or a TLS proxy when
-the token crosses a network.
+the token crosses a network. Without a token, dscd only answers requests
+addressed to `localhost` or a loopback address, so a proxy that forwards
+the original `Host` header needs `http.token`.
 
 The dashboard uses only relative URLs, so it also works behind a reverse
 proxy under a path prefix. For example, with Apache (mod_proxy) at

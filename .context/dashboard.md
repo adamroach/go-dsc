@@ -9,6 +9,8 @@
   gone at 12h (`zoneRecency`). It uses `changed`, which survives restarts only with `panel.state_file`.
 - System card: when the trouble LED is on but no trouble was reported, it says so and points to `*2`.
 - Keypad with LCD, LEDs, long-press, and function keys (always held). Panic buttons fire only after a 3s hold.
+- `connect` opens a new EventSource when one is closed: it retries lost connections, but gives up on an HTTP error such as a
+  proxy's 502.
 - Optional browser notifications.
 - A quiet pop on zone open (higher) and close (lower), synthesized with Web Audio (`pop`). The speaker button mutes it
   (`localStorage`, `dscd.muted`). Browsers allow audio only after a click or key press, so the `AudioContext` is created then.

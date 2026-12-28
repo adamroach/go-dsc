@@ -6,11 +6,14 @@
 
 - `Load(path, flags)`: file, then `DSC_*` env (`.`→`_`), then flags (`FlagKeys`).
 - Every scalar key needs a default, or Viper's AutomaticEnv won't see it.
+- Unknown keys are errors, so a mistyped section can't silently do nothing. Unquoted access codes are too: YAML reads 012345 as
+  octal.
 - `finish` reads `*_file` secrets and fills per-hook defaults. `Validate` reports every problem at once.
 - `Redacted()` and `Map()` back `config print`.
 - SIGHUP applies names, access codes, hooks, HTTP and gRPC tokens, and the log level. `RestartNeeded` lists changes that need
   a restart: serial/tcp, time sync, virtual keypad, state file, log format, listeners and certificates, `mcp`, `mqtt`,
   `hooks.max_concurrent`. Add new settings to one side or the other.
+- A reload can't remove the token of a listener that started on a public address, as the address only changes at a restart.
 
 ## `internal/daemon`
 
@@ -32,9 +35,14 @@
 
 - Exec hooks: argv only, JSON `Payload` on stdin, `DSC_*` env vars (`DSC_EVENT`, `DSC_ZONE_NAME`, `DSC_FIELD_<NAME>`).
   Output is capped at 4KB and logged.
-- Webhooks retry 5xx/429/network errors with doubling delay; other 4xx fail at once.
+  They don't inherit the variables in `config.SecretEnv`; add new secret variables there.
+- Webhooks retry 5xx/429/network errors with doubling delay, without holding a slot; other 4xx fail at once. Only the scheme and
+  host of their URLs are logged (`config.RedactURL`): the rest often holds a key.
+- The runner filters events as they arrive and queues them itself, so slow hooks don't fill the bus buffer. Alarms go first and
+  are never dropped.
 - Filters: events (snake-case names or codes), zones, `exclude_zones`, partitions, and `status_reports` (default false, so a
   reconnect doesn't fire 64 `zone_restored` hooks). `max_concurrent` bounds running hooks.
+  Events without a zone or partition (duress, panic keys) pass those filters if `events` lists them, or if they are alarms.
 - `zone_left_open` (`leftopen.go`) is dscd's own event, not an IT-100 message (`Event.LeftOpen`, code 0, severity info).
   - `LeftOpen` follows zone changes on the bus and publishes back to it, so its events reach the log and activity feed too.
   - It fires once per distinct (`after`, `repeat`) for zones some such hook wants; `matches` pairs events with hooks by schedule.

@@ -2,8 +2,8 @@
 
 ## `internal/view`: behavior shared by every API
 
-- `Service` owns state, activity history (200 entries), link tracking and `Watch` (full state, then updates; full state again
-  after drops; optional heartbeat).
+- `Service` owns state, activity history (200 entries), link tracking and `Watch` (full state, then updates; optional heartbeat).
+  After drops it empties the buffer, sends the activity in it, then the full state: older changes must not follow newer state.
 - Commands validate, fail at once if the IT-100 is down, take at most 15s, and are logged with who asked (`WithCaller`).
   Keys may be an access code, so only their count is logged.
 - Errors are `*view.Error` with a `Kind`:
@@ -17,8 +17,8 @@
 | `Rejected` | the IT-100 or panel refused | 502 | Aborted |
 
 - Limits: codes are 4 or 6 digits; a code when arming only with mode `away`; at most 32 keys per call; `hold` takes one key.
-- `ArmAndWait`/`DisarmAndWait` subscribe before sending and return the panel's outcome: confirmed, refused (`refusals`, a
-  `Rejected` error), or unconfirmed after 10s. They settle for 400ms, as the panel reports disarmed and then ready.
+- `ArmAndWait`/`DisarmAndWait` subscribe before sending and return the panel's outcome: confirmed, refused (`refusals` or a
+  System Error, both `Rejected`), or unconfirmed after 10s. They settle for 400ms, as the panel reports disarmed and then ready.
 
 ## What clients rely on
 
@@ -35,6 +35,8 @@
 - SSE event names: `state`, `zone`, `partition`, `keypad`, `troubles`, `thermostat`, `link`, `activity`.
 - With `http.token`, `/api/v1` needs a Bearer token or the cookie from `POST /api/v1/login`. The cookie holds an HMAC of the
   token, is HttpOnly and SameSite=Strict; changing the token ends sessions. Failed logins are limited globally (10/min).
+- Without a token, only loopback Host values are accepted (except `/healthz` and `/readyz`), against DNS rebinding. A proxy that
+  preserves Host therefore needs `http.token`.
 - Hardening: `http.CrossOriginProtection` guards writes, POSTs must be JSON, and a strict CSP means no inline script or style.
 
 ## `internal/grpcapi` and `cmd/dsc`
@@ -58,7 +60,7 @@
   guessed from the name (life-safety words first), else `opening`.
 - Discovery configs left by an earlier run (this `node_id` only) are cleared `StaleDelay` (15s) after they are seen, once the
   IT-100 is connected, so a not-yet-reported zone isn't deleted and re-added.
-- Commands are off by default. `command/result` `ok` means the IT-100 acknowledged; the panel's answer arrives as activity.
+- Commands are off by default. Retained ones are ignored, as the broker repeats them on every connect. `command/result` `ok` means the IT-100 acknowledged; the panel's answer arrives as activity.
 
 ## `internal/mcpapi`
 

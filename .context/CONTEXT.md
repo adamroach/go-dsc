@@ -8,6 +8,7 @@ Module `github.com/adamroach/go-dsc`. Run `make check` before calling work done.
 
 Current topics include:
 * [status.md](status.md) - What is done, what was verified on the real panel, and what is still unverified
+* [review-findings.md](review-findings.md) - Findings of the 2026-12-27 reviews that are not fixed yet
 * [requirements.md](requirements.md) - Goals and design decisions; don't change without the author
 * [architecture.md](architecture.md) - Packages, dependency rules, logging and secrets; read before adding a package or dependency
 * [development.md](development.md) - Make targets, code generation, testing, the simulator, dev machine traps

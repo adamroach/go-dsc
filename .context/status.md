@@ -2,7 +2,7 @@
 
 - The original plan is done, in this order: protocol, transport/it100/it100test, panel, config + `dscd serve` + hooks,
   HTTP/SSE + keypad, gRPC + `dsc`, MQTT, `it100sim`. Added since: PWA, saved history, MCP, sounds, `zone_left_open`.
-- `make check` passed on macOS on 2026-12-27.
+- `make check` passed on macOS on 2026-12-27. That day's review fixes haven't run on the real panel yet.
 - The code was written by Claude with some supervision and hasn't been reviewed by a human.
 - `../mobile-dsc` (iOS and Android apps) is a client of the HTTP API: see "What clients rely on" in apis.md.
 - There is no CI configuration in the repo; `make check` is what it should run.
