@@ -1,6 +1,7 @@
 package view
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -72,5 +73,54 @@ func TestLeftOpenActivity(t *testing.T) {
 		a.Severity != eventbus.SeverityInfo || a.ZoneName != "Back Door" ||
 		a.Fields["OpenFor"] != 300 || a.Fields["After"] != 300 || a.Fields["SinceKnown"] != true {
 		t.Errorf("activity = %+v, %v", a, ok)
+	}
+}
+
+func TestWatchResyncsAfterDrops(t *testing.T) {
+	bus := eventbus.NewBus(zap.NewNop())
+	p := panel.New()
+	s := New(Options{Panel: p, Commands: stubCommands{}, Bus: bus})
+	publish := func(m protocol.Message) { bus.Publish(eventbus.New(time.Now(), m, p.Apply(m), p)) }
+	publish(protocol.ZoneRestored{Zone: 1})
+
+	var last Zone // zone 1 as this watcher last heard
+	alarms, updates, resynced := 0, 0, false
+	err := s.Watch(context.Background(), "test", 0, func(u Update) error {
+		updates++
+		switch v := u.Value.(type) {
+		case State:
+			last = v.Zones[0]
+			if updates > 1 {
+				resynced = true
+				bus.Close() // Watch ends once it has sent what is left
+				return nil
+			}
+			// The watcher is slow: the buffer fills, ending with zone 1
+			// opening, and its closing is dropped.
+			publish(protocol.ZoneAlarm{Partition: 1, Zone: 2})
+			for range watchBuffer - 2 {
+				publish(protocol.LEDStatus{})
+			}
+			publish(protocol.ZoneOpen{Zone: 1})
+			publish(protocol.ZoneRestored{Zone: 1})
+		case Zone:
+			if v.Number == 1 {
+				last = v
+			}
+		case Activity:
+			if v.Event == "zone_alarm" {
+				alarms++
+			}
+		}
+		return nil
+	})
+	if err != nil || !resynced {
+		t.Fatalf("Watch = %v, resynced = %v", err, resynced)
+	}
+	if last.Open {
+		t.Error("the watcher thinks zone 1 is open; it is closed")
+	}
+	if alarms != 1 {
+		t.Errorf("got %d alarm entries, want the buffered one", alarms)
 	}
 }

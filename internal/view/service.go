@@ -375,7 +375,8 @@ type Update struct {
 
 // Watch calls send with the full State, then with each change, until ctx
 // is done, the bus closes (nil), or send fails (its error). If the watcher
-// falls behind and events are dropped, it sends the full State again. With
+// falls behind and events are dropped, it sends the activity it still has,
+// then the full State again. With
 // heartbeat > 0, it sends an Update with a nil Value when nothing else has
 // been sent for that long.
 func (s *Service) Watch(ctx context.Context, name string, heartbeat time.Duration, send func(Update) error) error {
@@ -405,6 +406,14 @@ func (s *Service) Watch(ctx context.Context, name string, heartbeat time.Duratio
 			}
 			if d := sub.Dropped(); d != dropped {
 				dropped = d
+				// Events still buffered are older than the state sent
+				// next, so delivering them after it would undo it. Their
+				// activity is still news.
+				for _, a := range drainActivity(sub, e) {
+					if err := send(Update{a}); err != nil {
+						return err
+					}
+				}
 				if err := send(Update{s.State()}); err != nil {
 					return err
 				}
@@ -415,6 +424,26 @@ func (s *Service) Watch(ctx context.Context, name string, heartbeat time.Duratio
 					return err
 				}
 			}
+		}
+	}
+}
+
+// drainActivity empties sub's buffer and returns the activity entries in e
+// and the events it removed.
+func drainActivity(sub *eventbus.Subscription, e eventbus.Event) []Activity {
+	var out []Activity
+	for {
+		if a, ok := NewActivity(e); ok {
+			out = append(out, a)
+		}
+		select {
+		case next, ok := <-sub.C:
+			if !ok {
+				return out // Watch sees the closed channel next
+			}
+			e = next
+		default:
+			return out
 		}
 	}
 }
