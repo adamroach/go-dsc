@@ -317,3 +317,57 @@ hooks:
 		}
 	}
 }
+
+func TestUnknownKeysRejected(t *testing.T) {
+	_, err := Load(write(t, "dscd.yaml", `
+serial: {device: /dev/x}
+panel: {time_synk: 1h}
+hoks: {exec: []}
+`), nil)
+	if err == nil {
+		t.Fatal("mistyped keys accepted")
+	}
+	for _, want := range []string{"time_synk", "hoks"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error doesn't mention %s: %v", want, err)
+		}
+	}
+}
+
+func TestUnquotedCodesRejected(t *testing.T) {
+	load := func(codes string) error {
+		_, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\npanel: {access_codes: "+codes+"}\n"), nil)
+		return err
+	}
+	// Unquoted, 012345 is octal for 5349, a different valid code.
+	for _, codes := range []string{"{default: 012345}", "{default: 1234}", "{partitions: {2: 012345}}"} {
+		if err := load(codes); err == nil || !strings.Contains(err.Error(), "quotes") {
+			t.Errorf("%s: err = %v", codes, err)
+		} else if strings.Contains(err.Error(), "5349") || strings.Contains(err.Error(), "1234}") {
+			t.Errorf("error shows the code: %v", err)
+		}
+	}
+	if err := load(`{default: "012345", partitions: {2: "0123"}}`); err != nil {
+		t.Errorf("quoted codes: %v", err)
+	}
+	// The environment is always text, and overrides the file.
+	t.Setenv("DSC_PANEL_ACCESS_CODES_DEFAULT", "012345")
+	if err := load("{}"); err != nil {
+		t.Errorf("code from the environment: %v", err)
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.com":                          "https://example.com",
+		"https://maker.ifttt.com/trigger/x/with/key/K": "https://maker.ifttt.com/<redacted>",
+		"https://example.com?key=K":                    "https://example.com/<redacted>",
+		"mqtt://user:pw@broker:1883":                   "mqtt://broker:1883/<redacted>",
+		"mqtt://broker:1883":                           "mqtt://broker:1883",
+		"::":                                           "<redacted>",
+	} {
+		if got := RedactURL(in); got != want {
+			t.Errorf("RedactURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

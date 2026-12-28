@@ -334,7 +334,11 @@ func Load(path string, flags *pflag.FlagSet) (*Config, error) {
 	}
 
 	var c Config
-	if err := v.Unmarshal(&c, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+	if err := checkCodesQuoted(v); err != nil {
+		return nil, err
+	}
+	// Exact: a mistyped key, such as hoks, must not silently do nothing.
+	if err := v.UnmarshalExact(&c, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
 		mapstructure.StringToSliceHookFunc(","),
 	))); err != nil {
@@ -344,6 +348,23 @@ func Load(path string, flags *pflag.FlagSet) (*Config, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// checkCodesQuoted refuses access codes that YAML read as numbers: an
+// unquoted 012345 is octal, and would become the code 5349.
+func checkCodesQuoted(v *viper.Viper) error {
+	var errs []error
+	check := func(key string, val any) {
+		if _, ok := val.(string); !ok && val != nil {
+			errs = append(errs, fmt.Errorf(`%s: put the code in quotes, or YAML may change it (e.g. "012345")`, key))
+		}
+	}
+	const key = "panel.access_codes"
+	check(key+".default", v.Get(key+".default"))
+	for p, code := range v.GetStringMap(key + ".partitions") {
+		check(key+".partitions."+p, code)
+	}
+	return errors.Join(errs...)
 }
 
 // File returns the config file Load would read, or "" if there is none.
@@ -487,6 +508,12 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// Public reports whether l listens beyond loopback, which needs a token.
+func (l Listener) Public() bool {
+	host, _, err := net.SplitHostPort(l.Listen)
+	return err == nil && !IsLoopback(host)
+}
+
 func (l Listener) validate(errs *[]error, key string) {
 	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Errorf(key+"."+format, args...)) }
 	if l.Token != "" && len(l.Token) < MinTokenLength {
@@ -503,7 +530,7 @@ func (l Listener) validate(errs *[]error, key string) {
 		bad("listen: %v", err)
 		return
 	}
-	if l.Token == "" && !isLoopback(host) {
+	if l.Token == "" && !IsLoopback(host) {
 		bad("listen: %s is reachable from the network, so %s.token is required", l.Listen, key)
 	}
 }
@@ -549,7 +576,8 @@ func (m MQTT) validate(errs *[]error) {
 	}
 }
 
-func isLoopback(host string) bool {
+// IsLoopback reports whether host is localhost or a loopback address.
+func IsLoopback(host string) bool {
 	if host == "localhost" {
 		return true
 	}
