@@ -666,7 +666,7 @@ func (m PartitionArmNoEntryDelay) LogValue() slog.Value {
 // Arms Partition using an access code (4 or 6 digits).
 type PartitionArmWithCode struct {
 	Partition  int
-	AccessCode string
+	AccessCode AccessCode
 }
 
 // Code returns CodePartitionArmWithCode.
@@ -676,7 +676,7 @@ func (PartitionArmWithCode) Code() Code { return CodePartitionArmWithCode }
 func (m PartitionArmWithCode) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Partition, 1, "Partition")
-	w.rest(m.AccessCode, "AccessCode")
+	w.rest(string(m.AccessCode), "AccessCode")
 	return w.result(CodePartitionArmWithCode)
 }
 
@@ -699,7 +699,7 @@ func (m PartitionArmWithCode) LogValue() slog.Value {
 // Disarms Partition using an access code (4 or 6 digits).
 type PartitionDisarm struct {
 	Partition  int
-	AccessCode string
+	AccessCode AccessCode
 }
 
 // Code returns CodePartitionDisarm.
@@ -709,7 +709,7 @@ func (PartitionDisarm) Code() Code { return CodePartitionDisarm }
 func (m PartitionDisarm) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Partition, 1, "Partition")
-	w.rest(m.AccessCode, "AccessCode")
+	w.rest(string(m.AccessCode), "AccessCode")
 	return w.result(CodePartitionDisarm)
 }
 
@@ -896,7 +896,7 @@ func (m KeyPressed) AppendData(dst []byte) ([]byte, error) {
 
 // String formats the message for humans. Secrets are redacted.
 func (m KeyPressed) String() string {
-	return fmt.Sprintf("KeyPressed{Key:%q}", m.Key)
+	return "KeyPressed{Key:<redacted>}"
 }
 
 // LogValue formats the message for log/slog. Secrets are redacted.
@@ -904,7 +904,7 @@ func (m KeyPressed) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("type", "KeyPressed"),
 		slog.Int("code", 70),
-		slog.String("Key", string(rune(m.Key))),
+		slog.String("Key", "<redacted>"),
 	)
 }
 
@@ -1041,7 +1041,7 @@ func (m SaveTemperatureSetting) LogValue() slog.Value {
 // Answers a CodeRequired (900) for Partition with an access code of the length it asked for.
 type CodeSend struct {
 	Partition  int
-	AccessCode string
+	AccessCode AccessCode
 }
 
 // Code returns CodeCodeSend.
@@ -1051,7 +1051,7 @@ func (CodeSend) Code() Code { return CodeCodeSend }
 func (m CodeSend) AppendData(dst []byte) ([]byte, error) {
 	w := fieldWriter{buf: dst}
 	w.digits(m.Partition, 1, "Partition")
-	w.rest(m.AccessCode, "AccessCode")
+	w.rest(string(m.AccessCode), "AccessCode")
 	return w.result(CodeCodeSend)
 }
 
@@ -3476,12 +3476,12 @@ func decodeData(code Code, data string) (Message, error) {
 	case CodePartitionArmWithCode:
 		var m PartitionArmWithCode
 		m.Partition = r.digits(1, "Partition")
-		m.AccessCode = r.rest()
+		m.AccessCode = AccessCode(r.rest())
 		return m, r.done(code)
 	case CodePartitionDisarm:
 		var m PartitionDisarm
 		m.Partition = r.digits(1, "Partition")
-		m.AccessCode = r.rest()
+		m.AccessCode = AccessCode(r.rest())
 		return m, r.done(code)
 	case CodeTimeStampControl:
 		var m TimeStampControl
@@ -3529,7 +3529,7 @@ func decodeData(code Code, data string) (Message, error) {
 	case CodeCodeSend:
 		var m CodeSend
 		m.Partition = r.digits(1, "Partition")
-		m.AccessCode = r.rest()
+		m.AccessCode = AccessCode(r.rest())
 		return m, r.done(code)
 	case CodeCommandAcknowledge:
 		var m CommandAcknowledge

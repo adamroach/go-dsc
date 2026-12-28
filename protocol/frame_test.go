@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -152,14 +153,56 @@ func TestSecretsRedacted(t *testing.T) {
 		var logs strings.Builder
 		slog.New(slog.NewJSONHandler(&logs, nil)).Info("sent", "msg", m)
 		slog.New(slog.NewTextHandler(&logs, nil)).Info("sent", "msg", m)
+		js, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, raw := m.(Raw); raw {
+			js = nil // a Raw's data has no known meaning
+		}
 		for name, s := range map[string]string{
 			"String": fmt.Sprint(m),
 			"%+v":    fmt.Sprintf("%+v", m),
+			"JSON":   string(js),
 			"slog":   logs.String(),
 		} {
 			if strings.Contains(s, code) {
 				t.Errorf("%T %s leaks the access code: %s", m, name, s)
 			}
+		}
+	}
+}
+
+func TestAccessCodeRedacted(t *testing.T) {
+	const code = AccessCode("987654")
+	m := PartitionDisarm{Partition: 1, AccessCode: code}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
+		for _, v := range []any{code, &code2{code}, struct{ M PartitionDisarm }{m}, m} {
+			s := fmt.Sprintf(verb, v)
+			if strings.Contains(s, "987654") || strings.Contains(s, fmt.Sprintf("%x", "987654")) {
+				t.Errorf("%s of %T leaks the access code: %s", verb, v, s)
+			}
+		}
+	}
+	if s := string(code); s != "987654" {
+		t.Errorf("string(code) = %q", s)
+	}
+	if s := fmt.Sprintf("%#v", m); !strings.Contains(s, `AccessCode:"<redacted>"`) {
+		t.Errorf("%%#v = %s", s)
+	}
+}
+
+type code2 struct{ C AccessCode }
+
+func TestKeysRedacted(t *testing.T) {
+	// Digits pressed one at a time are an access code too.
+	m := KeyPressed{Key: '7'}
+	if got, want := m.String(), "KeyPressed{Key:<redacted>}"; got != want {
+		t.Errorf("String = %s, want %s", got, want)
+	}
+	for _, a := range m.LogValue().Group() {
+		if a.Key == "Key" && a.Value.String() != "<redacted>" {
+			t.Errorf("LogValue shows the key: %v", a)
 		}
 	}
 }

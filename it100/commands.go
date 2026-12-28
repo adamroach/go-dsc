@@ -49,7 +49,7 @@ func (c *Client) ArmNoEntryDelay(ctx context.Context, p int) error {
 
 // sixDigitCode checks an access code and pads a 4-digit code to the 6
 // digits that arm and disarm commands require ("1234" becomes "123400").
-func sixDigitCode(code string) (string, error) {
+func sixDigitCode(code string) (protocol.AccessCode, error) {
 	for i := range len(code) {
 		if code[i] < '0' || code[i] > '9' {
 			return "", fmt.Errorf("it100: access code must be digits")
@@ -57,9 +57,9 @@ func sixDigitCode(code string) (string, error) {
 	}
 	switch len(code) {
 	case 4:
-		return code + "00", nil
+		return protocol.AccessCode(code + "00"), nil
 	case 6:
-		return code, nil
+		return protocol.AccessCode(code), nil
 	}
 	return "", fmt.Errorf("it100: access code must be 4 or 6 digits, not %d", len(code))
 }
@@ -70,11 +70,11 @@ func (c *Client) ArmWithCode(ctx context.Context, p int, code string) error {
 	if err := checkPartition(p); err != nil {
 		return err
 	}
-	code, err := sixDigitCode(code)
+	six, err := sixDigitCode(code)
 	if err != nil {
 		return err
 	}
-	return c.Send(ctx, protocol.PartitionArmWithCode{Partition: p, AccessCode: code})
+	return c.Send(ctx, protocol.PartitionArmWithCode{Partition: p, AccessCode: six})
 }
 
 // Disarm disarms partition p, silencing any alarm, with a 4- or 6-digit
@@ -84,11 +84,11 @@ func (c *Client) Disarm(ctx context.Context, p int, code string) error {
 	if err := checkPartition(p); err != nil {
 		return err
 	}
-	code, err := sixDigitCode(code)
+	six, err := sixDigitCode(code)
 	if err != nil {
 		return err
 	}
-	return c.Send(ctx, protocol.PartitionDisarm{Partition: p, AccessCode: code})
+	return c.Send(ctx, protocol.PartitionDisarm{Partition: p, AccessCode: six})
 }
 
 // Keypad keys for PressKeys and LongPress, besides 0-9, * and #.

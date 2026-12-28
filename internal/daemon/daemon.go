@@ -240,7 +240,7 @@ func (d *Daemon) tokenOK(key string, started, next config.Listener) bool {
 
 func (d *Daemon) accessCode(_ context.Context, partition int) (string, error) {
 	if code := d.cfg.Load().Panel.AccessCodes.For(partition); code != "" {
-		return code, nil
+		return string(code), nil
 	}
 	return "", fmt.Errorf("no access code configured for partition %d", partition)
 }

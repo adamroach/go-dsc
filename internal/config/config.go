@@ -135,14 +135,14 @@ type Panel struct {
 // secrets: prefer DefaultFile or the DSC_PANEL_ACCESS_CODES_DEFAULT
 // environment variable to writing them in the config file.
 type AccessCodes struct {
-	Default     string `mapstructure:"default"`
-	DefaultFile string `mapstructure:"default_file"`
+	Default     protocol.AccessCode `mapstructure:"default"`
+	DefaultFile string              `mapstructure:"default_file"`
 	// Partitions overrides Default for individual partitions.
-	Partitions map[int]string `mapstructure:"partitions"`
+	Partitions map[int]protocol.AccessCode `mapstructure:"partitions"`
 }
 
 // For returns the access code for partition p, or "" if there is none.
-func (a AccessCodes) For(p int) string {
+func (a AccessCodes) For(p int) protocol.AccessCode {
 	if c := a.Partitions[p]; c != "" {
 		return c
 	}
@@ -395,7 +395,7 @@ func (c *Config) finish() error {
 		if err != nil {
 			return fmt.Errorf("reading panel.access_codes.default_file: %w", err)
 		}
-		c.Panel.AccessCodes.Default = strings.TrimSpace(string(b))
+		c.Panel.AccessCodes.Default = protocol.AccessCode(strings.TrimSpace(string(b)))
 	}
 	for _, l := range []struct {
 		key string
@@ -453,11 +453,11 @@ func (c *Config) Validate() error {
 	if c.MCP.Enabled && c.HTTP.Listen == "" {
 		bad("mcp.enabled needs http.listen: MCP is served at /mcp on the HTTP listener")
 	}
-	checkCode := func(key, code string) {
+	checkCode := func(key string, code protocol.AccessCode) {
 		if code == "" {
 			return
 		}
-		if len(code) != 4 && len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+		if len(code) != 4 && len(code) != 6 || strings.Trim(string(code), "0123456789") != "" {
 			bad("%s must be 4 or 6 digits", key)
 		}
 	}
@@ -686,7 +686,7 @@ func (c Config) Redacted() Config {
 		r.Panel.AccessCodes.Default = redacted
 	}
 	if len(c.Panel.AccessCodes.Partitions) > 0 {
-		r.Panel.AccessCodes.Partitions = map[int]string{}
+		r.Panel.AccessCodes.Partitions = map[int]protocol.AccessCode{}
 		for p := range c.Panel.AccessCodes.Partitions {
 			r.Panel.AccessCodes.Partitions[p] = redacted
 		}

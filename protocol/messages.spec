@@ -16,7 +16,9 @@
 #   t*    the rest of the frame, possibly empty               -> string
 #   l2    2-digit length, then that many characters           -> string
 #   time  hhmmMMDDYY                                          -> PanelTime
-# A trailing "!" marks a secret (an access code): String and LogValue redact it.
+# GoType names the Go type of a d or t field, such as ArmMode or AccessCode.
+# A trailing "!" marks a secret (an access code, or a key that may be part of
+# one): String and LogValue redact it.
 #
 # Codes below 500 go from the application to the IT-100; 500 and above come
 # from the IT-100.
@@ -30,19 +32,19 @@
 030 | PartitionArmAway            | Partition Arm Control - Away      | Arms Partition in away mode. | Partition:d1
 031 | PartitionArmStay            | Partition Arm Control - Stay      | Arms Partition in stay mode. | Partition:d1
 032 | PartitionArmNoEntryDelay    | Partition Arm Control - No Entry Delay | Arms Partition with no entry delay. | Partition:d1
-033 | PartitionArmWithCode        | Partition Arm Control - With Code | Arms Partition using an access code (4 or 6 digits). | Partition:d1 AccessCode:t*!
-040 | PartitionDisarm             | Partition Disarm Control          | Disarms Partition using an access code (4 or 6 digits). | Partition:d1 AccessCode:t*!
+033 | PartitionArmWithCode        | Partition Arm Control - With Code | Arms Partition using an access code (4 or 6 digits). | Partition:d1 AccessCode:t*:AccessCode!
+040 | PartitionDisarm             | Partition Disarm Control          | Disarms Partition using an access code (4 or 6 digits). | Partition:d1 AccessCode:t*:AccessCode!
 055 | TimeStampControl            | Time Stamp Control                | Turns time stamps on IT-100 output on or off. | Enable:b1
 056 | TimeDateBroadcastControl    | Time/Date Broadcast Control       | Turns the periodic time/date broadcast (550) on or off. | Enable:b1
 057 | TemperatureBroadcastControl | Temperature Broadcast Control     | Turns temperature broadcasts (561, 562) on or off. | Enable:b1
 058 | VirtualKeypadControl        | Virtual Keypad Control            | Turns virtual keypad output (901-907) on or off. | Enable:b1
 060 | TriggerPanicAlarm           | Trigger Panic Alarm               | Triggers a fire, ambulance or police panic alarm. | Type:d1:PanicType
-070 | KeyPressed                  | Key Pressed                       | Sends one virtual keypad key press. | Key:c1
+070 | KeyPressed                  | Key Pressed                       | Sends one virtual keypad key press. | Key:c1!
 080 | BaudRateChange              | Baud Rate Change                  | Changes the IT-100 serial speed. | Rate:d1:BaudRate
 095 | GetTemperatureSetPoint      | Get Temperature Set Point         | Asks for the set points of Thermostat (1-4). | Thermostat:d1
 096 | TemperatureChange           | Temperature Change                | Changes a thermostat set point held in the IT-100 (send GetTemperatureSetPoint first, SaveTemperatureSetting after). SetPoint is 'C' (cool) or 'H' (heat); Mode is '+' (up 1 degree), '-' (down 1 degree) or '=' (set to Temperature). | Thermostat:d1 SetPoint:c1 Mode:c1 Temperature:temp
 097 | SaveTemperatureSetting      | Save Temperature Setting          | Saves the settings of Thermostat (1-4). | Thermostat:d1
-200 | CodeSend                    | Code Send                         | Answers a CodeRequired (900) for Partition with an access code of the length it asked for. | Partition:d1 AccessCode:t*!
+200 | CodeSend                    | Code Send                         | Answers a CodeRequired (900) for Partition with an access code of the length it asked for. | Partition:d1 AccessCode:t*:AccessCode!
 
 # --- IT-100 -> application -------------------------------------------------
 500 | CommandAcknowledge          | Command Acknowledge               | Acknowledges a command the IT-100 received. | Command:d3:Code

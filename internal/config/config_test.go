@@ -161,11 +161,11 @@ func TestMissingFile(t *testing.T) {
 func TestRedacted(t *testing.T) {
 	c := Config{}
 	c.Panel.AccessCodes.Default = "1234"
-	c.Panel.AccessCodes.Partitions = map[int]string{2: "5678"}
+	c.Panel.AccessCodes.Partitions = map[int]protocol.AccessCode{2: "5678"}
 	c.Hooks.Webhooks = []Webhook{{URL: "https://x", Headers: map[string]string{"Authorization": "Bearer s3cret"}}}
 
 	r := c.Redacted()
-	s := strings.Join([]string{r.Panel.AccessCodes.Default, r.Panel.AccessCodes.Partitions[2], r.Hooks.Webhooks[0].Headers["Authorization"]}, " ")
+	s := strings.Join([]string{string(r.Panel.AccessCodes.Default), string(r.Panel.AccessCodes.Partitions[2]), r.Hooks.Webhooks[0].Headers["Authorization"]}, " ")
 	for _, secret := range []string{"1234", "5678", "s3cret"} {
 		if strings.Contains(s, secret) {
 			t.Errorf("Redacted leaks %q", secret)
@@ -177,7 +177,7 @@ func TestRedacted(t *testing.T) {
 }
 
 func TestAccessCodesFor(t *testing.T) {
-	a := AccessCodes{Default: "1111", Partitions: map[int]string{2: "2222"}}
+	a := AccessCodes{Default: "1111", Partitions: map[int]protocol.AccessCode{2: "2222"}}
 	if a.For(1) != "1111" || a.For(2) != "2222" {
 		t.Errorf("For = %q, %q", a.For(1), a.For(2))
 	}

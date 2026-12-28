@@ -2,7 +2,9 @@ package protocol
 
 import (
 	"fmt"
+	"io"
 	"iter"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,3 +274,34 @@ func (e SystemErrorCode) String() string {
 	}
 	return fmt.Sprintf("%03d", int(e))
 }
+
+// AccessCode is a panel access code. It is a secret, so everything that
+// formats or marshals it writes "<redacted>": fmt (with any verb), log/slog
+// and encoding/json. Convert it to a string to get the digits.
+type AccessCode string
+
+const redactedCode = "<redacted>"
+
+// String returns "<redacted>", or "" if there is no code.
+func (c AccessCode) String() string {
+	if c == "" {
+		return ""
+	}
+	return redactedCode
+}
+
+// Format writes the redacted code for every verb.
+func (c AccessCode) Format(f fmt.State, verb rune) {
+	if verb == 'q' || verb == 'v' && f.Flag('#') {
+		fmt.Fprintf(f, "%q", c.String())
+		return
+	}
+	io.WriteString(f, c.String())
+}
+
+// LogValue returns the redacted code for log/slog.
+func (c AccessCode) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// MarshalText returns the redacted code, so a code doesn't survive a round
+// trip through JSON.
+func (c AccessCode) MarshalText() ([]byte, error) { return []byte(c.String()), nil }

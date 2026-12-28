@@ -270,7 +270,7 @@ func TestCodeRequired(t *testing.T) {
 				t.Fatal(err)
 			}
 			synctest.Wait()
-			want := protocol.Message(protocol.CodeSend{Partition: 1, AccessCode: tc.want})
+			want := protocol.Message(protocol.CodeSend{Partition: 1, AccessCode: protocol.AccessCode(tc.want)})
 			if got := sim.Received(); !slices.Equal(got, []protocol.Message{want}) {
 				t.Errorf("length %d: sent %v, want %v", tc.length, got, want)
 			}

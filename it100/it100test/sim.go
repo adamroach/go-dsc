@@ -198,7 +198,7 @@ func (ss *session) handle(m protocol.Message) error {
 	case protocol.PartitionArmNoEntryDelay:
 		replies = s.armLocked(m.Partition, protocol.ArmedZeroEntryAway)
 	case protocol.PartitionArmWithCode:
-		if !s.codeOKLocked(m.AccessCode) {
+		if !s.codeOKLocked(string(m.AccessCode)) {
 			replies = []protocol.Message{protocol.InvalidAccessCode{Partition: m.Partition}}
 		} else {
 			replies = s.armLocked(m.Partition, protocol.ArmedAway)
@@ -207,7 +207,7 @@ func (ss *session) handle(m protocol.Message) error {
 		switch {
 		case m.Partition != 1:
 			replies = []protocol.Message{protocol.FunctionNotAvailable{Partition: m.Partition}}
-		case !s.codeOKLocked(m.AccessCode):
+		case !s.codeOKLocked(string(m.AccessCode)):
 			replies = []protocol.Message{protocol.InvalidAccessCode{Partition: m.Partition}}
 		default:
 			s.armed = false

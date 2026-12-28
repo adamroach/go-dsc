@@ -16,7 +16,7 @@ type Field struct {
 	Name   string
 	Kind   string // "d", "temp", "b", "c", "t", "l" or "time"
 	Width  int    // characters; -1 for "t*" (rest of frame)
-	GoType string // named type for "d" fields, such as "ArmMode"; empty for plain int
+	GoType string // named type for "d" and "t" fields, such as "ArmMode"; empty for plain int or string
 	Secret bool
 }
 
@@ -115,8 +115,8 @@ func parseField(tok string) (Field, error) {
 			return f, fmt.Errorf("kind %s must have width 1", f.Kind)
 		}
 	}
-	if f.GoType != "" && f.Kind != "d" {
-		return f, fmt.Errorf("only d fields may name a Go type")
+	if f.GoType != "" && f.Kind != "d" && f.Kind != "t" {
+		return f, fmt.Errorf("only d and t fields may name a Go type")
 	}
 	return f, nil
 }
@@ -136,6 +136,11 @@ func (f Field) goType() string {
 		return "byte"
 	case "time":
 		return "PanelTime"
+	case "t":
+		if f.GoType != "" {
+			return f.GoType
+		}
+		return "string"
 	default:
 		return "string"
 	}
@@ -286,6 +291,9 @@ func encodeStmt(f Field) string {
 	case "c":
 		return fmt.Sprintf("w.char(%s, %q)", v, f.Name)
 	case "t":
+		if f.GoType != "" {
+			v = "string(" + v + ")"
+		}
 		if f.Width < 0 {
 			return fmt.Sprintf("w.rest(%s, %q)", v, f.Name)
 		}
@@ -314,10 +322,14 @@ func decodeStmt(f Field) string {
 	case "c":
 		return fmt.Sprintf("%s = r.char(%q)", lhs, f.Name)
 	case "t":
-		if f.Width < 0 {
-			return fmt.Sprintf("%s = r.rest()", lhs)
+		call := "r.rest()"
+		if f.Width >= 0 {
+			call = fmt.Sprintf("r.text(%d, %q)", f.Width, f.Name)
 		}
-		return fmt.Sprintf("%s = r.text(%d, %q)", lhs, f.Width, f.Name)
+		if f.GoType != "" {
+			call = f.GoType + "(" + call + ")"
+		}
+		return lhs + " = " + call
 	case "l":
 		return fmt.Sprintf("%s = r.lenText(%d, %q)", lhs, f.Width, f.Name)
 	case "time":
