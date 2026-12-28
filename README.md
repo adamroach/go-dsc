@@ -338,8 +338,7 @@ err := c.Run(ctx) // until ctx is done
 - `make fuzz FUZZTIME=5m`: fuzz the protocol decoder.
 
 The protocol reference is DSC's *IT-100 Data Interface Module Developer's
-Guide*. `CLAUDE.md` has design notes, the protocol's quirks, and what has
-been verified on a real panel.
+Guide*.
 
 ## License
 
