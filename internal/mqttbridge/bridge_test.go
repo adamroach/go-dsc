@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/adamroach/go-dsc/internal/daemon"
 	"github.com/adamroach/go-dsc/internal/mqttbridge"
 	"github.com/adamroach/go-dsc/it100/it100test"
+	"github.com/adamroach/go-dsc/protocol"
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
 	"github.com/mochi-mqtt/server/v2/listeners"
@@ -283,4 +286,36 @@ func TestBrokerRestart(t *testing.T) {
 	retained(t, s2, "dsc/status", is("online"))
 	retained(t, s2, "dsc/zone/3/state", is("open"))
 	retained(t, s2, "homeassistant/binary_sensor/dscd/zone_3/config", func(string) bool { return true })
+}
+
+func TestRetainedCommandIgnored(t *testing.T) {
+	s, url := broker(t)
+	// Published once, long ago, with the retain flag.
+	s.Publish("dsc/partition/1/set", []byte("ARM_HOME"), true, 1)
+	cfg := mqttConfig(url)
+	cfg.Commands = true
+	sim, _ := run(t, cfg)
+	retained(t, s, "dsc/zone/3/state", is("closed"))
+
+	var results atomic.Int32
+	if err := s.Subscribe("dsc/command/result", 3, func(*mqtt.Client, packets.Subscription, packets.Packet) {
+		results.Add(1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A normal command still works. Commands run in order, so by then the
+	// retained one would have run too.
+	for range 100 {
+		s.Publish("dsc/keypad/set", []byte("1"), false, 1)
+		if results.Load() > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if results.Load() == 0 {
+		t.Fatal("the bridge isn't running commands")
+	}
+	if slices.Contains(sim.Received(), protocol.Message(protocol.PartitionArmStay{Partition: 1})) {
+		t.Error("a retained command armed the panel")
+	}
 }

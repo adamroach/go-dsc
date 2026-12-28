@@ -369,6 +369,13 @@ func (b *Bridge) received(m *paho.Publish, sig signals) {
 			}
 		}
 	case b.cfg.Commands && strings.HasSuffix(m.Topic, "/set"):
+		if m.Retain {
+			// The broker repeats a retained message on every connect;
+			// acting on it could disarm the house at each restart.
+			b.log.Warn("ignoring a retained MQTT command; publish commands without the retain flag",
+				zap.String("topic", m.Topic))
+			return
+		}
 		select {
 		case sig.commands <- m:
 		default:
