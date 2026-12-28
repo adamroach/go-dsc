@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +123,29 @@ func TestWatchResyncsAfterDrops(t *testing.T) {
 	}
 	if alarms != 1 {
 		t.Errorf("got %d alarm entries, want the buffered one", alarms)
+	}
+}
+
+// refusingCommands acknowledges arming, then reports SystemError, as the
+// IT-100 does.
+type refusingCommands struct {
+	stubCommands
+	publish func(protocol.Message)
+}
+
+func (c refusingCommands) ArmAway(context.Context, int) error {
+	c.publish(protocol.SystemError{Error: protocol.ErrorPartitionNotReady})
+	return nil
+}
+
+func TestArmRefusedBySystemError(t *testing.T) {
+	bus := eventbus.NewBus(zap.NewNop())
+	p := panel.New()
+	publish := func(m protocol.Message) { bus.Publish(eventbus.New(time.Now(), m, p.Apply(m), p)) }
+	publish(protocol.PartitionNotReady{Partition: 1})
+	s := New(Options{Panel: p, Commands: refusingCommands{publish: publish}, Bus: bus})
+	_, err := s.ArmAndWait(t.Context(), 1, ArmAway, "")
+	if KindOf(err) != Rejected || !strings.Contains(err.Error(), "not ready") {
+		t.Errorf("ArmAndWait = %v, want a refusal with the reason", err)
 	}
 }

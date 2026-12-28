@@ -308,7 +308,7 @@ configured code. --code-file arms away with the code in that file.`,
 						return err
 					}
 				}
-				return c.commandAndWait(ctx, p, "arming", func(p *dscv1.Partition) bool { return p.GetArmed() }, func(ctx context.Context) error {
+				return c.commandAndWait(ctx, p, "arming", func(p *dscv1.Partition) bool { return p.GetArmed() || p.GetExitDelay() }, func(ctx context.Context) error {
 					_, err := c.Arm(ctx, &dscv1.ArmRequest{Partition: p.GetNumber(), Mode: mode, Code: code})
 					return err
 				})
@@ -338,7 +338,7 @@ argument, where other users and shell history could see it.`,
 				if err != nil {
 					return err
 				}
-				return c.commandAndWait(ctx, p, "disarming", func(p *dscv1.Partition) bool { return !p.GetArmed() && !p.GetAlarm() }, func(ctx context.Context) error {
+				return c.commandAndWait(ctx, p, "disarming", func(p *dscv1.Partition) bool { return !p.GetArmed() && !p.GetAlarm() && !p.GetExitDelay() }, func(ctx context.Context) error {
 					_, err := c.Disarm(ctx, &dscv1.DisarmRequest{Partition: p.GetNumber(), Code: code})
 					return err
 				})
@@ -406,6 +406,8 @@ func (c *client) commandAndWait(parent context.Context, p *dscv1.Partition, doin
 		}
 		if a := m.GetActivity(); a != nil && (a.GetPartition() == p.GetNumber() || a.GetPartition() == 0) {
 			switch a.GetEvent() {
+			case "system_error":
+				return fmt.Errorf("%s: the IT-100 refused: %s", p.GetName(), a.GetFields()["Error"])
 			case "invalid_access_code":
 				return fmt.Errorf("%s: the panel rejected the access code", p.GetName())
 			case "fail_to_arm":

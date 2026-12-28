@@ -12,9 +12,13 @@ import (
 
 	"github.com/adamroach/go-dsc/internal/config"
 	"github.com/adamroach/go-dsc/internal/daemon"
+	"github.com/adamroach/go-dsc/internal/eventbus"
 	"github.com/adamroach/go-dsc/internal/grpcapi"
+	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/adamroach/go-dsc/it100/it100test"
+	"github.com/adamroach/go-dsc/panel"
 	"github.com/adamroach/go-dsc/protocol"
+	"go.uber.org/zap"
 )
 
 const token = "0123456789abcdef-test"
@@ -213,4 +217,41 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// scriptedPanel acknowledges arming, then answers as the test says.
+type scriptedPanel struct {
+	view.Commands
+	answer func()
+}
+
+func (scriptedPanel) Connected() bool                      { return true }
+func (s scriptedPanel) ArmAway(context.Context, int) error { s.answer(); return nil }
+
+func TestArmOutcomes(t *testing.T) {
+	bus := eventbus.NewBus(zap.NewNop())
+	p := panel.New()
+	publish := func(m protocol.Message) { bus.Publish(eventbus.New(time.Now(), m, p.Apply(m), p)) }
+	publish(protocol.PartitionReady{Partition: 1})
+	var answer protocol.Message
+	v := view.New(view.Options{Panel: p, Commands: scriptedPanel{answer: func() { publish(answer) }}, Bus: bus})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go grpcapi.New(grpcapi.Options{View: v, Token: token}).Serve(ctx, ln)
+	t.Setenv("DSC_SERVER", ln.Addr().String())
+	t.Setenv("DSC_TOKEN", token)
+
+	answer = protocol.SystemError{Error: protocol.ErrorPartitionNotReady}
+	if out, err := dsc(t, "", "arm", "1"); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Errorf("refused: err = %v\n%s", err, out)
+	}
+	// The panel reports Armed only when the exit delay ends.
+	answer = protocol.ExitDelayInProgress{Partition: 1}
+	if out := mustRun(t, "", "arm", "1"); !strings.Contains(out, "exit delay") {
+		t.Errorf("exit delay: %s", out)
+	}
 }

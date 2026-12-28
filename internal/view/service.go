@@ -496,6 +496,20 @@ type Outcome struct {
 	Partition Partition
 }
 
+// refusal returns why the panel refused a command about partition p, if a
+// says it did.
+func refusal(a Activity, p int) (string, bool) {
+	if a.Partition != p && a.Partition != 0 {
+		return "", false
+	}
+	if a.Event == "system_error" {
+		// The IT-100 acknowledges a command, then says why it can't do it.
+		return fmt.Sprintf("the IT-100 refused: %v", a.Fields["Error"]), true
+	}
+	msg, ok := refusals[a.Event]
+	return msg, ok
+}
+
 // refusals maps the events a panel refuses a command with to messages.
 var refusals = map[string]string{
 	"invalid_access_code":    "the panel rejected the access code",
@@ -558,7 +572,7 @@ func (s *Service) await(ctx context.Context, p int, done func(Partition) bool, s
 						reached(v)
 					}
 				case Activity:
-					if msg, ok := refusals[v.Event]; ok && (v.Partition == p || v.Partition == 0) {
+					if msg, ok := refusal(v, p); ok {
 						return out, errorf(Rejected, "%s", msg)
 					}
 				}
