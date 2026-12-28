@@ -3,6 +3,7 @@ package panel_test
 import (
 	"bufio"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -346,4 +347,35 @@ func TestConcurrentUse(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestTroublesClearedByLED(t *testing.T) {
+	p := panel.New()
+	for _, m := range []protocol.Message{
+		protocol.TroubleLEDOn{Partition: 1}, protocol.TroubleLEDOn{Partition: 2},
+		protocol.PanelACTrouble{}, protocol.FTCTrouble{}, protocol.KeybusFault{},
+		protocol.WirelessKeyLowBattery{Key: 3},
+		protocol.ZoneTamper{Partition: 1, Zone: 4}, protocol.DeviceLowBattery{Zone: 5},
+	} {
+		p.Apply(m)
+	}
+
+	// One partition's LED is still on, so nothing is known to have ended.
+	p.Apply(protocol.TroubleLEDOff{Partition: 1})
+	if s := p.Snapshot(); !s.Troubles.PanelAC || !s.Zones[3].Tamper {
+		t.Errorf("cleared with a trouble LED still on: %+v", s.Troubles)
+	}
+
+	changes := p.Apply(protocol.TroubleLEDOff{Partition: 2})
+	s := p.Snapshot()
+	if want := (panel.Troubles{Keybus: true}); !reflect.DeepEqual(s.Troubles, want) {
+		t.Errorf("troubles = %+v, want only Keybus", s.Troubles)
+	}
+	if s.Zones[3].Tamper || s.Zones[4].LowBattery {
+		t.Errorf("zones 4 and 5 = %+v, %+v", s.Zones[3], s.Zones[4])
+	}
+	// Partition 2, zones 4 and 5, and the troubles.
+	if len(changes) != 4 {
+		t.Errorf("changes = %+v", changes)
+	}
 }

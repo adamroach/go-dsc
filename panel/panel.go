@@ -322,6 +322,23 @@ func (p *Panel) setArmed(pt *Partition, armed bool) {
 	}
 }
 
+// clearTroubles drops every trouble once no partition's trouble LED is on.
+// A trouble that ended while the IT-100 was disconnected has no restore
+// message, and FTCTrouble and BufferNearFull never have one, but the LED
+// is part of every status report. Keybus has its own message there.
+func (p *Panel) clearTroubles() {
+	for _, pt := range p.parts {
+		if pt.Present && pt.TroubleLED {
+			return
+		}
+	}
+	p.troubles = Troubles{Keybus: p.troubles.Keybus}
+	for i := range p.zones {
+		z := &p.zones[i]
+		z.Tamper, z.Fault, z.LowBattery = false, false, false
+	}
+}
+
 // setMember adds or removes n from a sorted set.
 func setMember(set []int, n int, present bool) []int {
 	i, found := slices.BinarySearch(set, n)
@@ -397,6 +414,7 @@ func (p *Panel) applyLocked(msg protocol.Message) {
 		p.setPartition(m.Partition, func(pt *Partition) { pt.TroubleLED = true })
 	case protocol.TroubleLEDOff:
 		p.setPartition(m.Partition, func(pt *Partition) { pt.TroubleLED = false })
+		p.clearTroubles()
 	case protocol.UserClosing:
 		p.setPartition(m.Partition, func(pt *Partition) { pt.LastUser = m.User })
 	case protocol.UserOpening:
