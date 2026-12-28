@@ -162,6 +162,11 @@ On iPhone and iPad, an installed app keeps its own cookies and logins,
 separate from Safari, so it asks for the proxy password or the dashboard
 token once more after installing.
 
+### Mobile apps
+
+[mobile-dsc](https://github.com/adamroach/mobile-dsc) has native clients
+for iPhone, iPad and Android that connect to your own `dscd` server.
+
 ### gRPC and the dsc client
 
 `grpc.listen` (default `127.0.0.1:53281`) serves `dsc.v1.PanelService`
