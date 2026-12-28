@@ -45,13 +45,15 @@ type Options struct {
 
 // Daemon is a running dscd.
 type Daemon struct {
-	cfg    atomic.Pointer[config.Config]
-	log    *zap.Logger
-	level  zap.AtomicLevel
-	panel  *panel.Panel
-	client *it100.Client
-	bus    *eventbus.Bus
-	hooks  *hooks.Runner
+	cfg atomic.Pointer[config.Config]
+	// started is the configuration at startup, which listeners keep.
+	started *config.Config
+	log     *zap.Logger
+	level   zap.AtomicLevel
+	panel   *panel.Panel
+	client  *it100.Client
+	bus     *eventbus.Bus
+	hooks   *hooks.Runner
 	// leftOpen raises zone_left_open events for the hooks that ask for them.
 	leftOpen *hooks.LeftOpen
 	view     *view.Service
@@ -65,7 +67,7 @@ type Daemon struct {
 
 // New builds a daemon from cfg. Call Run to start it.
 func New(cfg *config.Config, opts Options) (*Daemon, error) {
-	d := &Daemon{log: opts.Log, level: opts.Level}
+	d := &Daemon{started: cfg, log: opts.Log, level: opts.Level}
 	if d.log == nil {
 		d.log = zap.NewNop()
 		d.level = zap.NewAtomicLevel()
@@ -212,16 +214,28 @@ func (d *Daemon) Reload(next *config.Config) {
 	}
 	d.hooks.SetConfig(next.Hooks)
 	d.leftOpen.SetConfig(next.Hooks)
-	if d.http != nil {
+	if d.http != nil && d.tokenOK("http", d.started.HTTP, next.HTTP) {
 		d.http.SetToken(next.HTTP.Token)
 	}
-	if d.grpc != nil {
+	if d.grpc != nil && d.tokenOK("grpc", d.started.GRPC, next.GRPC) {
 		d.grpc.SetToken(next.GRPC.Token)
 	}
 	d.log.Info("configuration reloaded", zap.Int("renamed", len(changes)))
 	if restart := prev.RestartNeeded(next); len(restart) > 0 {
 		d.log.Warn("some changes need a restart", zap.Strings("settings", restart))
 	}
+}
+
+// tokenOK reports whether a listener can take next's token. The listener
+// keeps the address it started with until a restart, so if that is public,
+// removing the token would leave it open to the network.
+func (d *Daemon) tokenOK(key string, started, next config.Listener) bool {
+	if next.Token == "" && started.Public() {
+		d.log.Warn("keeping the old "+key+".token until a restart: the listener is reachable from the network",
+			zap.String("listen", started.Listen))
+		return false
+	}
+	return true
 }
 
 func (d *Daemon) accessCode(_ context.Context, partition int) (string, error) {

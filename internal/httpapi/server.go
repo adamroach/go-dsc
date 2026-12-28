@@ -40,6 +40,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/adamroach/go-dsc/internal/config"
 	"github.com/adamroach/go-dsc/internal/view"
 	"go.uber.org/zap"
 )
@@ -204,7 +205,32 @@ func (s *Server) routes() http.Handler {
 	})
 
 	csrf := http.NewCrossOriginProtection()
-	return s.logRequests(securityHeaders(csrf.Handler(mux)))
+	return s.logRequests(securityHeaders(s.checkHost(csrf.Handler(mux))))
+}
+
+// checkHost refuses requests for other host names when no token is set.
+// Then dscd listens on loopback only, and a web page could reach it by
+// pointing its own name at 127.0.0.1 (DNS rebinding): to the browser that
+// is same-origin, so the cross-origin protection lets it through. The Host
+// header still has the page's name. With a token, the page has no session.
+func (s *Server) checkHost(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if *s.token.Load() == "" && !loopbackHost(r.Host) && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
+			s.log.Warn("refused a request for another host", zap.String("host", r.Host), zap.String("remote", r.RemoteAddr))
+			writeError(w, http.StatusForbidden,
+				"without http.token, dscd only answers to localhost; set a token, or have the proxy send its own Host header")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func loopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	return config.IsLoopback(strings.Trim(host, "[]"))
 }
 
 // Authentication.

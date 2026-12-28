@@ -410,3 +410,36 @@ func TestDashboard(t *testing.T) {
 	}
 	e.status("GET", "/missing.js", nil, 404)
 }
+
+func TestHostCheck(t *testing.T) {
+	status := func(e *env, host, path string) int {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", e.srv.URL+path, nil)
+		req.Host = host
+		// What a browser sends for a page that rebound its own name.
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		resp, err := e.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	e := start(t, "")
+	for host, want := range map[string]int{
+		"evil.example:8080": 403, "evil.example": 403, "127.0.0.1.evil.example": 403,
+		"localhost:8080": 200, "localhost": 200, "127.0.0.1:8080": 200, "[::1]:8080": 200, "[::1]": 200,
+	} {
+		if got := status(e, host, "/api/v1/state"); got != want {
+			t.Errorf("Host %s: HTTP %d, want %d", host, got, want)
+		}
+	}
+	if got := status(e, "monitor.example", "/healthz"); got != 200 {
+		t.Errorf("/healthz for another host: HTTP %d", got)
+	}
+	// With a token, any name works; the token does the protecting.
+	e = start(t, "0123456789abcdef")
+	if got := status(e, "alarm.example", "/api/v1/session"); got != 200 {
+		t.Errorf("with a token: HTTP %d", got)
+	}
+}

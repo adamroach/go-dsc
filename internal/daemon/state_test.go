@@ -37,9 +37,7 @@ func TestStateFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	var closed time.Time
 	runUntil(t, path, func(d *Daemon, sim *it100test.Sim) {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("state file not created at startup: %v", err)
-		}
+		waitFor(t, "state file at startup", func() bool { _, err := os.Stat(path); return err == nil })
 		if err := sim.OpenZone(3); err != nil {
 			t.Fatal(err)
 		}
