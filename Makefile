@@ -101,7 +101,8 @@ release-check: ## Check that VERSION can be released: make release-check VERSION
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" || { echo "main and origin/main differ"; exit 1; }
 	@! git rev-parse -q --verify "refs/tags/$(VERSION)" >/dev/null || { echo "$(VERSION) already exists"; exit 1; }
 	$(MAKE) check build
-	$(GO) run $(GORELEASE) -version=$(VERSION) $(if $(shell git tag -l 'v*'),,-base=none)
+	@# Built with its own, older Go version, it can't read this module.
+	GOTOOLCHAIN=$(shell $(GO) env GOVERSION) $(GO) run $(GORELEASE) -version=$(VERSION) $(if $(shell git tag -l 'v*'),,-base=none)
 
 .PHONY: clean
 clean: ## Remove build output
