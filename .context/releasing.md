@@ -32,7 +32,9 @@ hook payloads, and the commands' flags. Not `internal/`, log text or `tools/`.
 5. `gh release create v0.2.0 --verify-tag --title v0.2.0 --notes-file <file>` (add `--prerelease` for one).
 6. Verify from outside the repo, in an empty directory:
    - `GOPROXY=https://proxy.golang.org go list -m github.com/adamroach/go-dsc@v0.2.0`. This also makes the proxy and
-     pkg.go.dev pick it up.
+     pkg.go.dev pick it up. It can answer 404 for about 30 minutes after the tag is pushed, as it did for v0.1.0: it caches
+     misses. Check that the tag itself is good with `GOPROXY=direct GONOSUMDB=github.com/adamroach/go-dsc`, then wait. Don't
+     touch the tag.
    - `GOBIN=$PWD go install github.com/adamroach/go-dsc/cmd/...@v0.2.0`, and `./dscd version` prints the version.
    - A new module that imports the libraries builds.
 
