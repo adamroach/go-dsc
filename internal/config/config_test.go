@@ -203,6 +203,16 @@ func TestHTTP(t *testing.T) {
 		{"mcp: {enabled: true}", ""},
 		{"mcp: {enabled: true, commands: true}", ""},
 		{"http: {listen: \"\"}\nmcp: {enabled: true}", "mcp.enabled needs http.listen"},
+		{"http: {listen: \"\", token: 0123456789abcdef}\nmcp: {enabled: true}\ntailscale: {enabled: true}", ""},
+		{"tailscale: {enabled: true}", "http.token is required"},
+		{"tailscale: {funnel: true}", "funnel needs tailscale.enabled"},
+		{"http: {token: 0123456789abcdef}\ntailscale: {enabled: true, funnel: true}", "at least 24"},
+		{"http: {token: 0123456789abcdef01234567}\ntailscale: {enabled: true, funnel: true}", ""},
+		{"http: {token: 0123456789abcdef01234567}\ntailscale: {enabled: true, funnel: true, port: 444}", "tailscale.port"},
+		{"http: {token: 0123456789abcdef}\ntailscale: {enabled: true, port: 444}", ""},
+		{"http: {token: 0123456789abcdef}\ntailscale: {enabled: true, port: 0}", "tailscale.port"},
+		{"http: {token: 0123456789abcdef}\ntailscale: {enabled: true, hostname: My.Alarm}", "tailscale.hostname"},
+		{"http: {token: 0123456789abcdef}\ntailscale: {enabled: true, state_dir: \"\"}", "tailscale.state_dir"},
 	} {
 		_, err := Load(write(t, "dscd.yaml", "serial: {device: /dev/x}\n"+tc.yaml+"\n"), nil)
 		switch {
@@ -230,6 +240,11 @@ func TestHTTP(t *testing.T) {
 	next.MCP.Commands = true
 	if got := c.RestartNeeded(&next); len(got) != 1 || got[0] != "mcp" {
 		t.Errorf("RestartNeeded for mcp = %v", got)
+	}
+	next = *c
+	next.Tailscale.Funnel = true
+	if got := c.RestartNeeded(&next); len(got) != 1 || got[0] != "tailscale" {
+		t.Errorf("RestartNeeded for tailscale = %v", got)
 	}
 }
 

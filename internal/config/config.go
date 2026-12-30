@@ -45,7 +45,35 @@ type Config struct {
 	// MCP serves the Model Context Protocol at /mcp on the HTTP listener,
 	// for AI assistants.
 	MCP MCP `mapstructure:"mcp"`
+	// Tailscale also serves the HTTP API on a Tailscale network, or on the
+	// internet through Tailscale Funnel.
+	Tailscale Tailscale `mapstructure:"tailscale"`
 }
+
+// Tailscale makes dscd a device of its own in a tailnet, without separate
+// Tailscale software on this computer.
+type Tailscale struct {
+	Enabled bool `mapstructure:"enabled"`
+	// Funnel publishes /api/v1 to the internet. Devices in the tailnet can
+	// reach everything on the HTTP API either way.
+	Funnel bool `mapstructure:"funnel"`
+	// Hostname is the device's name in the tailnet, the first part of its
+	// address.
+	Hostname string `mapstructure:"hostname"`
+	// Port is the HTTPS port; Funnel only allows FunnelPorts.
+	Port int `mapstructure:"port"`
+	// StateDir keeps the device's identity, including its private key.
+	StateDir string `mapstructure:"state_dir"`
+	// AuthKeyFile holds a Tailscale auth key, to join without opening a
+	// sign-in link. It is only needed until the device has joined.
+	AuthKeyFile string `mapstructure:"auth_key_file"`
+	// LogUpload lets the Tailscale library send its diagnostic logs to
+	// Tailscale, as it does by default elsewhere.
+	LogUpload bool `mapstructure:"log_upload"`
+}
+
+// FunnelPorts are the ports Tailscale Funnel can publish.
+var FunnelPorts = []int{443, 8443, 10000}
 
 // MCP configures the Model Context Protocol endpoint.
 type MCP struct {
@@ -175,6 +203,11 @@ type Listener struct {
 // MinTokenLength is the shortest API token Validate accepts.
 const MinTokenLength = 16
 
+// MinFunnelTokenLength is the shortest http.token accepted with
+// tailscale.funnel, where the token is all that protects the panel from the
+// internet.
+const MinFunnelTokenLength = 24
+
 // Log configures logging.
 type Log struct {
 	// Level is debug, info, warn or error.
@@ -273,6 +306,13 @@ var defaults = map[string]any{
 	"mqtt.homeassistant.zones":        "named",
 	"mcp.enabled":                     false,
 	"mcp.commands":                    false,
+	"tailscale.enabled":               false,
+	"tailscale.funnel":                false,
+	"tailscale.hostname":              "dscd",
+	"tailscale.port":                  443,
+	"tailscale.state_dir":             "/var/lib/dscd/tailscale",
+	"tailscale.auth_key_file":         "",
+	"tailscale.log_upload":            false,
 }
 
 // Hook defaults, applied per hook.
@@ -450,8 +490,8 @@ func (c *Config) Validate() error {
 	if c.Panel.TimeSync < 0 {
 		bad("panel.time_sync must not be negative")
 	}
-	if c.MCP.Enabled && c.HTTP.Listen == "" {
-		bad("mcp.enabled needs http.listen: MCP is served at /mcp on the HTTP listener")
+	if c.MCP.Enabled && c.HTTP.Listen == "" && !c.Tailscale.Enabled {
+		bad("mcp.enabled needs http.listen or tailscale.enabled: MCP is served at /mcp on the HTTP listener")
 	}
 	checkCode := func(key string, code protocol.AccessCode) {
 		if code == "" {
@@ -505,6 +545,7 @@ func (c *Config) Validate() error {
 	c.HTTP.validate(&errs, "http")
 	c.GRPC.validate(&errs, "grpc")
 	c.MQTT.validate(&errs)
+	c.Tailscale.validate(&errs, c.HTTP.Token)
 	return errors.Join(errs...)
 }
 
@@ -532,6 +573,36 @@ func (l Listener) validate(errs *[]error, key string) {
 	}
 	if l.Token == "" && !IsLoopback(host) {
 		bad("listen: %s is reachable from the network, so %s.token is required", l.Listen, key)
+	}
+}
+
+func (t Tailscale) validate(errs *[]error, token string) {
+	bad := func(format string, args ...any) { *errs = append(*errs, fmt.Errorf("tailscale."+format, args...)) }
+	if !t.Enabled {
+		if t.Funnel {
+			bad("funnel needs tailscale.enabled")
+		}
+		return
+	}
+	switch {
+	case token == "":
+		bad("enabled: other devices can then reach dscd, so http.token is required")
+	case t.Funnel && len(token) < MinFunnelTokenLength:
+		bad("funnel: http.token must be at least %d characters, as it is all that protects the panel from the internet",
+			MinFunnelTokenLength)
+	}
+	switch {
+	case t.Funnel && !slices.Contains(FunnelPorts, t.Port):
+		bad("port: Funnel only allows 443, 8443 and 10000, not %d", t.Port)
+	case t.Port < 1 || t.Port > 65535:
+		bad("port: %d is outside 1-65535", t.Port)
+	}
+	if t.Hostname == "" || len(t.Hostname) > 63 || strings.HasPrefix(t.Hostname, "-") || strings.HasSuffix(t.Hostname, "-") ||
+		strings.Trim(t.Hostname, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		bad("hostname: %q may only contain lowercase letters, digits and inner hyphens", t.Hostname)
+	}
+	if t.StateDir == "" {
+		bad("state_dir is empty")
 	}
 }
 
@@ -661,6 +732,8 @@ const redacted = "<redacted>"
 // don't inherit them.
 var SecretEnv = []string{
 	"DSC_PANEL_ACCESS_CODES_DEFAULT", "DSC_HTTP_TOKEN", "DSC_GRPC_TOKEN", "DSC_MQTT_PASSWORD", "DSC_MQTT_BROKER",
+	// The Tailscale library reads these itself.
+	"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET", "TS_ID_TOKEN",
 }
 
 // RedactURL returns the scheme and host of a URL, for logs. The rest often
@@ -742,6 +815,9 @@ func (c *Config) RestartNeeded(next *Config) []string {
 	}
 	if c.MCP != next.MCP {
 		out = append(out, "mcp")
+	}
+	if c.Tailscale != next.Tailscale {
+		out = append(out, "tailscale")
 	}
 	if !reflect.DeepEqual(c.MQTT, next.MQTT) {
 		out = append(out, "mqtt")

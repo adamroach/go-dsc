@@ -123,8 +123,40 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Serve(ctx, ln)
 }
 
-// Serve serves HTTP on ln until ctx is done.
+// Serve serves HTTP on ln, or HTTPS with Options.CertFile, until ctx is done.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	return s.serve(ctx, ln, s.opts.CertFile != "", nil)
+}
+
+// Source returns the caller's address for a connection that reached dscd
+// from the internet, and false for any other.
+type Source func(net.Conn) (addr string, public bool)
+
+// ServeTailnet serves on ln, which does its own TLS, until ctx is done.
+// Connections that source calls public only reach /api/v1.
+func (s *Server) ServeTailnet(ctx context.Context, ln net.Listener, source Source) error {
+	return s.serve(ctx, ln, false, source)
+}
+
+type publicKey struct{}
+
+// publicOnly applies source's answer, which ConnContext stored: it puts the
+// real caller in RemoteAddr, for logs, and hides all but the API.
+func (s *Server) publicOnly(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if addr, ok := r.Context().Value(publicKey{}).(string); ok {
+			r.RemoteAddr = addr
+			if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+				s.log.Info("refused a request from the internet", zap.String("path", r.URL.Path), zap.String("remote", addr))
+				http.NotFound(w, r)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) serve(ctx context.Context, ln net.Listener, useTLS bool, source Source) error {
 	srv := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -134,8 +166,17 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		ErrorLog:    zap.NewStdLog(s.log.Named("server")),
 	}
+	if source != nil {
+		srv.Handler = s.publicOnly(s.handler)
+		srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+			if addr, public := source(c); public {
+				return context.WithValue(ctx, publicKey{}, addr)
+			}
+			return ctx
+		}
+	}
 	scheme := "http"
-	if s.opts.CertFile != "" {
+	if useTLS || source != nil {
 		scheme = "https"
 	}
 	s.log.Info("serving", zap.String("url", scheme+"://"+ln.Addr().String()+"/"),
@@ -143,7 +184,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 	errc := make(chan error, 1)
 	go func() {
-		if s.opts.CertFile != "" {
+		if useTLS {
 			errc <- srv.ServeTLS(ln, s.opts.CertFile, s.opts.KeyFile)
 		} else {
 			errc <- srv.Serve(ln)

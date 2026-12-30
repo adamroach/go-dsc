@@ -1,12 +1,13 @@
 // Package daemon wires dscd together: the IT-100 client feeds the panel
 // state model, every message becomes an event on the bus, and subscribers
-// (hooks, and later HTTP, gRPC and MQTT) consume them.
+// (hooks, HTTP, gRPC and MQTT) consume them.
 package daemon
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/adamroach/go-dsc/internal/logging"
 	"github.com/adamroach/go-dsc/internal/mcpapi"
 	"github.com/adamroach/go-dsc/internal/mqttbridge"
+	"github.com/adamroach/go-dsc/internal/tailnet"
 	"github.com/adamroach/go-dsc/internal/view"
 	"github.com/adamroach/go-dsc/it100"
 	"github.com/adamroach/go-dsc/panel"
@@ -57,10 +59,11 @@ type Daemon struct {
 	// leftOpen raises zone_left_open events for the hooks that ask for them.
 	leftOpen *hooks.LeftOpen
 	view     *view.Service
-	http     *httpapi.Server    // nil when http.listen is empty
+	http     *httpapi.Server    // nil when http.listen is empty and Tailscale is off
 	grpc     *grpcapi.Server    // nil when grpc.listen is empty
 	mqtt     *mqttbridge.Bridge // nil when mqtt.broker is empty
 	mcp      *mcpapi.Server     // nil when mcp.enabled is false
+	tailnet  *tailnet.Server    // nil when tailscale.enabled is false
 	// stateDirty signals saveState; nil when panel.state_file is empty.
 	stateDirty chan struct{}
 }
@@ -112,7 +115,7 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 	d.client = it100.New(dialer, clientOpts...)
 	d.client.OnMessage(d.handle)
 	d.view = view.New(view.Options{Panel: d.panel, Commands: d.client, Bus: d.bus, Log: d.log.Named("view")})
-	if cfg.HTTP.Listen != "" || opts.HTTP {
+	if cfg.HTTP.Listen != "" || cfg.Tailscale.Enabled || opts.HTTP {
 		hopts := httpapi.Options{
 			View: d.view, Log: d.log.Named("http"), Token: cfg.HTTP.Token, Listen: cfg.HTTP.Listen,
 			CertFile: cfg.HTTP.CertFile, KeyFile: cfg.HTTP.KeyFile,
@@ -124,6 +127,14 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 			hopts.MCP = d.mcp.Handler()
 		}
 		d.http = httpapi.New(hopts)
+	}
+	if cfg.Tailscale.Enabled {
+		d.tailnet = tailnet.New(tailnet.Options{
+			Config: cfg.Tailscale, Log: d.log.Named("tailscale"),
+			Serve: func(ctx context.Context, ln net.Listener) error {
+				return d.http.ServeTailnet(ctx, ln, tailnet.Source)
+			},
+		})
 	}
 	if cfg.GRPC.Listen != "" {
 		d.grpc = grpcapi.New(grpcapi.Options{
@@ -185,6 +196,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.http != nil && d.cfg.Load().HTTP.Listen != "" {
 		g.Go(func() error { return d.http.Run(ctx) })
 	}
+	if d.tailnet != nil {
+		g.Go(func() error { return d.tailnet.Run(ctx) })
+	}
 	if d.grpc != nil {
 		g.Go(func() error { return d.grpc.Run(ctx) })
 	}
@@ -214,10 +228,10 @@ func (d *Daemon) Reload(next *config.Config) {
 	}
 	d.hooks.SetConfig(next.Hooks)
 	d.leftOpen.SetConfig(next.Hooks)
-	if d.http != nil && d.tokenOK("http", d.started.HTTP, next.HTTP) {
+	if d.http != nil && d.tokenOK("http", d.started.HTTP.Public() || d.started.Tailscale.Enabled, next.HTTP.Token) {
 		d.http.SetToken(next.HTTP.Token)
 	}
-	if d.grpc != nil && d.tokenOK("grpc", d.started.GRPC, next.GRPC) {
+	if d.grpc != nil && d.tokenOK("grpc", d.started.GRPC.Public(), next.GRPC.Token) {
 		d.grpc.SetToken(next.GRPC.Token)
 	}
 	d.log.Info("configuration reloaded", zap.Int("renamed", len(changes)))
@@ -226,13 +240,12 @@ func (d *Daemon) Reload(next *config.Config) {
 	}
 }
 
-// tokenOK reports whether a listener can take next's token. The listener
-// keeps the address it started with until a restart, so if that is public,
-// removing the token would leave it open to the network.
-func (d *Daemon) tokenOK(key string, started, next config.Listener) bool {
-	if next.Token == "" && started.Public() {
-		d.log.Warn("keeping the old "+key+".token until a restart: the listener is reachable from the network",
-			zap.String("listen", started.Listen))
+// tokenOK reports whether a listener can take a new token. The listener
+// stays where it started until a restart, so if it is reachable from other
+// devices there, removing the token would leave it open to them.
+func (d *Daemon) tokenOK(key string, reachable bool, token string) bool {
+	if token == "" && reachable {
+		d.log.Warn("keeping the old " + key + ".token until a restart: the listener is reachable from the network")
 		return false
 	}
 	return true

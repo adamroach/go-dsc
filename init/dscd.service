@@ -7,7 +7,7 @@
 #   sudo systemctl daemon-reload && sudo systemctl enable --now dscd
 # Secrets (access-code, tokens) go in /etc/dscd too, root:dscd mode 0640.
 # Reload configuration with: sudo systemctl reload dscd
-# Logs: journalctl -u dscd
+# Logs: journalctl -u dscd (with tailscale.enabled, also the sign-in link)
 #
 # Exec hooks run inside this sandbox. A hook that sends mail through
 # Postfix's sendmail needs a drop-in (systemctl edit dscd) with:

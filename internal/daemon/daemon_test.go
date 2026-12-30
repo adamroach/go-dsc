@@ -209,8 +209,20 @@ func TestLevels(t *testing.T) {
 
 func TestReloadKeepsTokenOfPublicListener(t *testing.T) {
 	const token = "0123456789abcdef"
-	cfg := testConfig(t, filepath.Join(t.TempDir(), "out"))
-	cfg.HTTP = config.Listener{Listen: "0.0.0.0:0", Token: token}
+	t.Run("address", func(t *testing.T) {
+		cfg := testConfig(t, filepath.Join(t.TempDir(), "out"))
+		cfg.HTTP = config.Listener{Listen: "0.0.0.0:0", Token: token}
+		testReloadKeepsToken(t, cfg)
+	})
+	t.Run("tailscale", func(t *testing.T) {
+		cfg := testConfig(t, filepath.Join(t.TempDir(), "out"))
+		cfg.HTTP = config.Listener{Token: token}
+		cfg.Tailscale = config.Tailscale{Enabled: true}
+		testReloadKeepsToken(t, cfg)
+	})
+}
+
+func testReloadKeepsToken(t *testing.T, cfg *config.Config) {
 	d, err := New(cfg, Options{Dialer: it100test.New()})
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +237,7 @@ func TestReloadKeepsTokenOfPublicListener(t *testing.T) {
 	// The new address only applies after a restart, so the token stays.
 	next := *cfg
 	next.HTTP = config.Listener{Listen: "127.0.0.1:0"}
+	next.Tailscale = config.Tailscale{}
 	d.Reload(&next)
 	if got := status(); got != http.StatusUnauthorized {
 		t.Errorf("without a token: HTTP %d, want 401", got)
