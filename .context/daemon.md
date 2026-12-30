@@ -11,9 +11,9 @@
 - `finish` reads `*_file` secrets and fills per-hook defaults. `Validate` reports every problem at once.
 - `Redacted()` and `Map()` back `config print`.
 - SIGHUP applies names, access codes, hooks, HTTP and gRPC tokens, and the log level. `RestartNeeded` lists changes that need
-  a restart: serial/tcp, time sync, virtual keypad, state file, log format, listeners and certificates, `mcp`, `mqtt`,
+  a restart: serial/tcp, time sync, virtual keypad, state file, log format, listeners and certificates, `mcp`, `mqtt`, `tailscale`,
   `hooks.max_concurrent`. Add new settings to one side or the other.
-- A reload can't remove the token of a listener that started on a public address, as the address only changes at a restart.
+- A reload can't remove the token of a listener that started on a public address or on Tailscale, as that only changes at a restart.
 
 ## `internal/daemon`
 
@@ -22,6 +22,15 @@
 - `panel.state_file` (`state.go`): loads `panel.History` at startup (missing or corrupt means no history); saves it 2s after
   changes that touch it and on shutdown, atomically (temp + rename).
 - Log levels: alarms, troubles and errors are warn; LED/LCD/ack/labels and status-report restatements are debug.
+
+## `internal/tailnet`
+
+- Runs `tsnet` in-process. Failures are logged and retried (5s to 2m) with a new `tsnet.Server`; `Run` never returns an error.
+- `check` tests MagicDNS, HTTPS and the Funnel policy itself, as tsnet's errors don't say what to do. Only the owner can change them.
+- `watch` logs sign-in links. tsnet only does so until its first sign-in, and doesn't ask for a new link when the key expires.
+- `ListenFunnel` also accepts tailnet connections; `Source` tells them apart (`*ipn.FunnelConn`).
+- tsnet clears the saved Funnel setting when it first connects, so a crash doesn't leave a public address behind.
+- Log upload to Tailscale is off unless `log_upload`. `auth_key_file` may be missing: it isn't needed after joining.
 
 ## `internal/eventbus`
 

@@ -1,7 +1,7 @@
 # Status
 
 - The original plan is done, in this order: protocol, transport/it100/it100test, panel, config + `dscd serve` + hooks,
-  HTTP/SSE + keypad, gRPC + `dsc`, MQTT, `it100sim`. Added since: PWA, saved history, MCP, sounds, `zone_left_open`.
+  HTTP/SSE + keypad, gRPC + `dsc`, MQTT, `it100sim`. Added since: PWA, saved history, MCP, sounds, `zone_left_open`, Tailscale.
 - `make check` passed on macOS on 2026-12-27. That day's review fixes haven't run on the real panel yet.
 - The code was written by Claude with some supervision and hasn't been reviewed by a human.
 - `../mobile-dsc` (iOS and Android apps) is a client of the HTTP API: see "What clients rely on" in apis.md.
@@ -19,6 +19,8 @@ Setup: IT-100 firmware `010102` on `/dev/ttyUSB0`, already at 115200. The legacy
 
 ## Unverified
 
+- Tailscale on a real tailnet: sign-in, certificates, Funnel, the mobile apps over cellular, an event stream open for hours,
+  recovery after losing the internet, and that `funnel: false` after a crash leaves nothing public. Use `it100sim`.
 - How an armed partition reports after a reconnect; see the test below.
 - The sign encoding of temperatures: there are no thermostats on our panel.
 - Why the keypad trouble LED is on for both partitions with no trouble events (800s) reported.

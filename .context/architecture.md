@@ -19,6 +19,7 @@
 | `internal/hooks/` | Exec hooks, webhooks, `zone_left_open`. |
 | `internal/view/` | The panel as API clients see it: model, activity, watch, validated commands. |
 | `internal/httpapi/` | REST + SSE on stdlib `ServeMux`; embedded dashboard in `web/`. |
+| `internal/tailnet/` | Tailscale device in dscd (tsnet): private listener or public Funnel for httpapi. |
 | `internal/grpcapi/` | gRPC `PanelService`. |
 | `internal/mqttbridge/` | `eclipse/paho.golang` autopaho; Home Assistant discovery. |
 | `internal/mcpapi/` | MCP (Streamable HTTP) at `/mcp` on the HTTP listener. |
@@ -33,6 +34,7 @@ Commands go back through `view.Service` to the client.
 Rules:
 - Dependencies only point down: `protocol` ← `it100` ← `panel` ← `internal` ← `cmd`. Third-party dependencies belong only in
   `transport`, `api`, `internal` and `cmd`.
+- Only `internal/tailnet` imports Tailscale.
 - Only `internal/config` touches Viper. Everything else gets typed config structs or functional options.
 - API behavior goes in `internal/view`, not in one of the servers.
 - Public libraries never log globally and never import zap. They take a `*slog.Logger` option (default: discard). The daemon

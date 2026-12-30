@@ -38,6 +38,8 @@
   Wrong tokens aren't limited: guessing one is infeasible, and a shared limit would let strangers lock out the owner.
 - Without a token, only loopback Host values are accepted (except `/healthz` and `/readyz`), against DNS rebinding. A proxy that
   preserves Host therefore needs `http.token`.
+- `ServeTailnet` serves the Tailscale listener, which does its own TLS. Connections that came through Funnel get the real caller in
+  `RemoteAddr` and only reach `/api/v1`. Panic alarms stay available there: the author decided the token suffices.
 - Hardening: `http.CrossOriginProtection` guards writes, POSTs must be JSON, and a strict CSP means no inline script or style.
 
 ## `internal/grpcapi` and `cmd/dsc`

@@ -5,7 +5,7 @@
 - The legacy implementation is a reference, not something to port line by line (legacy.md).
 - `protocol`, `it100` and `panel` use the standard library only.
 - zap in `cmd/` and `internal/`, slog in public libraries. Viper only in `internal/config`.
-- Safe defaults: listeners are on loopback, a non-loopback listener needs a token, and commands over MQTT and MCP are off.
+- Safe defaults: listeners are on loopback, a non-loopback or Tailscale listener needs a token, Tailscale is off, and commands over MQTT and MCP are off.
 - Access codes, tokens and passwords are secrets: never logged, never on argv, and readable from a file or the environment.
 - Disarming always needs a code from the user. Configured access codes only answer the panel's Code Required.
 - MCP never exposes panic alarms or keypad keys (keys reach installer programming).
