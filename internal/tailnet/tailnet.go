@@ -8,37 +8,40 @@ package tailnet
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/adamroach/go-dsc/internal/config"
 	"go.uber.org/zap"
-	"tailscale.com/client/local"
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
-	"tailscale.com/tsnet"
 )
 
-// Retry delays after a failure. They double up to maxRetry, which bounds
-// the wait after someone fixes a setting in the admin console.
 const (
+	// Retry delays after a failure. They double up to maxRetry, which
+	// bounds the wait after someone fixes a setting in the admin console.
 	minRetry = 5 * time.Second
 	maxRetry = 2 * time.Minute
+
+	// pollInterval is how often to look at the device's state.
+	pollInterval = 5 * time.Second
+	// A device that has waited to sign in for linkGrace polls without
+	// getting a link asks for one, and again every linkRetry polls.
+	linkGrace = 2
+	linkRetry = 12
 )
 
 // Options configures a Server.
 type Options struct {
 	Config config.Tailscale
 	Log    *zap.Logger
-	// Serve serves HTTP on a listener that already does TLS, until ctx is
-	// done. Source is this package's.
+	// Serve serves HTTP on ln, which already does TLS, until ctx is done.
+	// Public tells ln's connections from the internet from the others.
 	Serve func(ctx context.Context, ln net.Listener) error
 }
 
@@ -46,14 +49,21 @@ type Options struct {
 type Server struct {
 	opts Options
 	log  *zap.Logger
-	// newNode makes the Tailscale device; tests replace it.
+	// newNode makes the Tailscale device, and poll is how often to check
+	// it; tests replace them.
 	newNode func() node
+	poll    time.Duration
 }
 
 // node is one run of the Tailscale device.
 type node interface {
-	// up connects, waiting for sign-in if needed.
+	// start starts the device; the other methods need it.
+	start() error
+	// up waits until the device is connected, and so signed in.
 	up(ctx context.Context) (*ipnstate.Status, error)
+	status(ctx context.Context) (*ipnstate.Status, error)
+	// login asks for a sign-in link, which then appears in status.
+	login(ctx context.Context) error
 	listen() (net.Listener, error)
 	close()
 }
@@ -63,9 +73,10 @@ func New(opts Options) *Server {
 	if opts.Log == nil {
 		opts.Log = zap.NewNop()
 	}
-	s := &Server{opts: opts, log: opts.Log}
-	s.newNode = func() node { return newTSNode(opts.Config, opts.Log) }
-	return s
+	return &Server{
+		opts: opts, log: opts.Log, poll: pollInterval,
+		newNode: func() node { return newTSNode(opts.Config, opts.Log) },
+	}
 }
 
 // Run serves until ctx is done. It only ever returns nil.
@@ -98,6 +109,26 @@ func (s *Server) session(ctx context.Context) (served bool, err error) {
 	s.log.Info("connecting to Tailscale")
 	n := s.newNode()
 	defer n.close()
+	if err := n.start(); err != nil {
+		return false, err
+	}
+
+	// watch ends the session, with the reason as the cause, if the device's
+	// address changes.
+	ctx, end := context.WithCancelCause(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer end(nil)
+	wg.Go(func() { s.watch(ctx, n, end) })
+
+	served, err = s.listenAndServe(ctx, n)
+	if ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	return served, err
+}
+
+func (s *Server) listenAndServe(ctx context.Context, n node) (served bool, err error) {
 	st, err := n.up(ctx)
 	if err != nil {
 		return false, err
@@ -106,7 +137,8 @@ func (s *Server) session(ctx context.Context) (served bool, err error) {
 		return false, err
 	}
 
-	// listen takes no context. If it hangs, n.close ends it.
+	// listen takes no context, and can hang if the device is signed out
+	// just now. Then this leaves it behind.
 	type result struct {
 		ln  net.Listener
 		err error
@@ -135,6 +167,70 @@ func (s *Server) session(ctx context.Context) (served bool, err error) {
 	return true, errors.New("the listener closed")
 }
 
+// watch follows the device's state until ctx is done. It logs sign-in links,
+// asking for one if needed: tsnet only does so when it starts, and not
+// always then. It calls end when the device's name changes, as Funnel only
+// accepts the name it was started with.
+func (s *Server) watch(ctx context.Context, n node, end context.CancelCauseFunc) {
+	var (
+		state   string // the last one seen
+		link    string // the last one logged
+		name    string // the device's, once known
+		waiting int    // polls spent signed out and without a link
+	)
+	tick := time.NewTicker(s.poll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		st, err := n.status(ctx)
+		if err != nil {
+			s.log.Debug("can't get Tailscale's status", zap.Error(err))
+			continue
+		}
+
+		prev := state
+		state = st.BackendState
+		if state != prev {
+			s.log.Debug("Tailscale state", zap.String("state", state))
+			switch state {
+			case ipn.NeedsMachineAuth.String():
+				s.log.Warn("this device waits for approval at https://login.tailscale.com/admin/machines")
+			case ipn.NeedsLogin.String():
+				if prev == ipn.Running.String() {
+					s.log.Warn("signed out of Tailscale; the device key expired, or the device was removed")
+				}
+			}
+		}
+
+		switch {
+		case state != ipn.NeedsLogin.String():
+			waiting = 0
+		case st.AuthURL == "":
+			if waiting++; waiting%linkRetry == linkGrace {
+				s.log.Debug("asking for a Tailscale sign-in link")
+				if err := n.login(ctx); err != nil {
+					s.log.Warn("can't get a Tailscale sign-in link", zap.Error(err))
+				}
+			}
+		case st.AuthURL != link:
+			link = st.AuthURL
+			s.log.Warn("sign in to Tailscale to make dscd reachable: open the link", zap.String("url", link))
+		}
+
+		if len(st.CertDomains) > 0 {
+			if name != "" && st.CertDomains[0] != name {
+				end(fmt.Errorf("the address changed from %s to %s", name, st.CertDomains[0]))
+				return
+			}
+			name = st.CertDomains[0]
+		}
+	}
+}
+
 func address(st *ipnstate.Status, port int) string {
 	host := st.CertDomains[0]
 	if port != 443 {
@@ -154,135 +250,9 @@ func check(st *ipnstate.Status, funnel bool) error {
 	}
 	if funnel {
 		if err := ipn.NodeCanFunnel(st.Self); err != nil {
-			return fmt.Errorf("Funnel isn't allowed for this device: open https://login.tailscale.com/admin/acls, "+
+			return fmt.Errorf("this device isn't allowed to use Funnel: open https://login.tailscale.com/admin/acls, "+
 				"expand Funnel and select Add Funnel to policy (%w)", err)
 		}
 	}
 	return nil
-}
-
-// Source returns the caller's address for a connection that came from the
-// internet through Funnel, and false for one from the tailnet. The
-// connection's own address is that of Tailscale's relay.
-func Source(c net.Conn) (addr string, public bool) {
-	if t, ok := c.(*tls.Conn); ok {
-		c = t.NetConn()
-	}
-	if f, ok := c.(*ipn.FunnelConn); ok {
-		return f.Src.String(), true
-	}
-	return "", false
-}
-
-// tsNode is the real node.
-type tsNode struct {
-	cfg  config.Tailscale
-	log  *zap.Logger
-	srv  *tsnet.Server
-	stop context.CancelFunc // ends watch
-}
-
-func newTSNode(cfg config.Tailscale, log *zap.Logger) *tsNode {
-	debug := log.WithOptions(zap.AddCallerSkip(1)).Sugar().Debugf
-	n := &tsNode{cfg: cfg, log: log, srv: &tsnet.Server{
-		Dir: cfg.StateDir, Hostname: cfg.Hostname,
-		// watch reports what matters; tsnet repeats the sign-in link every
-		// few seconds, and only until the first sign-in.
-		UserLogf: debug,
-	}}
-	if cfg.AuthKeyFile != "" {
-		// A used key may well have been deleted, and then isn't needed.
-		if b, err := os.ReadFile(cfg.AuthKeyFile); err != nil {
-			log.Warn("can't read tailscale.auth_key_file", zap.Error(err))
-		} else {
-			n.srv.AuthKey = strings.TrimSpace(string(b))
-		}
-	}
-	return n
-}
-
-func (n *tsNode) up(ctx context.Context) (*ipnstate.Status, error) {
-	lc, err := n.srv.LocalClient() // starts the device
-	if err != nil {
-		return nil, err
-	}
-	watch, stop := context.WithCancel(ctx)
-	n.stop = stop
-	go n.watch(watch, lc)
-	return n.srv.Up(ctx)
-}
-
-func (n *tsNode) listen() (net.Listener, error) {
-	addr := ":" + strconv.Itoa(n.cfg.Port)
-	if n.cfg.Funnel {
-		return n.srv.ListenFunnel("tcp", addr)
-	}
-	return n.srv.ListenTLS("tcp", addr)
-}
-
-func (n *tsNode) close() {
-	if n.stop != nil {
-		n.stop()
-	}
-	n.srv.Close()
-}
-
-// watch logs sign-in links, at the first start and whenever the device's
-// key expires, until ctx is done.
-func (n *tsNode) watch(ctx context.Context, lc *local.Client) {
-	var w watchState
-	for ctx.Err() == nil {
-		err := n.watchBus(ctx, lc, &w)
-		if ctx.Err() != nil {
-			return
-		}
-		n.log.Debug("Tailscale status watch ended; restarting it", zap.Error(err))
-		select {
-		case <-ctx.Done():
-		case <-time.After(minRetry):
-		}
-	}
-}
-
-// watchState is what watch remembers between notifications.
-type watchState struct {
-	running bool   // has been connected since the last sign-in request
-	link    string // the last sign-in link logged
-	state   ipn.State
-}
-
-func (n *tsNode) watchBus(ctx context.Context, lc *local.Client, w *watchState) error {
-	bus, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
-	if err != nil {
-		return err
-	}
-	defer bus.Close()
-	for {
-		m, err := bus.Next()
-		if err != nil {
-			return err
-		}
-		if m.State != nil && *m.State != w.state {
-			w.state = *m.State
-			switch w.state {
-			case ipn.Running:
-				w.running = true
-			case ipn.NeedsMachineAuth:
-				n.log.Warn("this device waits for approval at https://login.tailscale.com/admin/machines")
-			case ipn.NeedsLogin:
-				if w.running {
-					// tsnet only asks for a link when it starts.
-					w.running = false
-					n.log.Warn("signed out of Tailscale; the device key expired, or the device was removed")
-					if err := lc.StartLoginInteractive(ctx); err != nil {
-						n.log.Warn("can't get a Tailscale sign-in link", zap.Error(err))
-					}
-				}
-			}
-		}
-		if m.BrowseToURL != nil && *m.BrowseToURL != "" && *m.BrowseToURL != w.link {
-			w.link = *m.BrowseToURL
-			n.log.Warn("sign in to Tailscale to make dscd reachable: open the link", zap.String("url", w.link))
-		}
-	}
 }

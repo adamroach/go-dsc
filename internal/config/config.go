@@ -60,20 +60,21 @@ type Tailscale struct {
 	// Hostname is the device's name in the tailnet, the first part of its
 	// address.
 	Hostname string `mapstructure:"hostname"`
-	// Port is the HTTPS port; Funnel only allows FunnelPorts.
+	// Port is the HTTPS port; Funnel only allows 443, 8443 and 10000.
 	Port int `mapstructure:"port"`
 	// StateDir keeps the device's identity, including its private key.
 	StateDir string `mapstructure:"state_dir"`
 	// AuthKeyFile holds a Tailscale auth key, to join without opening a
-	// sign-in link. It is only needed until the device has joined.
+	// sign-in link. It is only needed until the device has joined. OAuth
+	// client secrets don't work: they need tags, which dscd doesn't set.
 	AuthKeyFile string `mapstructure:"auth_key_file"`
 	// LogUpload lets the Tailscale library send its diagnostic logs to
 	// Tailscale, as it does by default elsewhere.
 	LogUpload bool `mapstructure:"log_upload"`
 }
 
-// FunnelPorts are the ports Tailscale Funnel can publish.
-var FunnelPorts = []int{443, 8443, 10000}
+// funnelPorts are the ports Tailscale Funnel can publish.
+var funnelPorts = []int{443, 8443, 10000}
 
 // MCP configures the Model Context Protocol endpoint.
 type MCP struct {
@@ -592,8 +593,8 @@ func (t Tailscale) validate(errs *[]error, token string) {
 			MinFunnelTokenLength)
 	}
 	switch {
-	case t.Funnel && !slices.Contains(FunnelPorts, t.Port):
-		bad("port: Funnel only allows 443, 8443 and 10000, not %d", t.Port)
+	case t.Funnel && !slices.Contains(funnelPorts, t.Port):
+		bad("port: Funnel only allows %v, not %d", funnelPorts, t.Port)
 	case t.Port < 1 || t.Port > 65535:
 		bad("port: %d is outside 1-65535", t.Port)
 	}

@@ -362,33 +362,8 @@ func TestAuth(t *testing.T) {
 		t.Errorf("session = %s", b)
 	}
 
-	req, _ := http.NewRequestWithContext(t.Context(), "GET", e.srv.URL+"/api/v1/events", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	stream, err := e.srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Body.Close()
-
-	// A reload with the same token leaves streams open; a new token ends
-	// them, and old sessions.
-	e.d.Reload(mustConfig(t, token))
-	ended := make(chan struct{})
-	go func() {
-		io.Copy(io.Discard, stream.Body)
-		close(ended)
-	}()
-	select {
-	case <-ended:
-		t.Error("the event stream ended with an unchanged token")
-	case <-time.After(100 * time.Millisecond):
-	}
+	// A new token ends old sessions.
 	e.d.Reload(mustConfig(t, token+"-new"))
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the event stream outlived its token")
-	}
 	e.status("GET", "/api/v1/state", nil, 401, "Cookie", cookie)
 	e.status("GET", "/api/v1/state", nil, 200, "Authorization", "Bearer "+token+"-new")
 

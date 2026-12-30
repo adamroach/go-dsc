@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -11,7 +12,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -59,11 +63,16 @@ func TestCheck(t *testing.T) {
 		{"no HTTPS", noHTTPS, false, "HTTPS certificates are off"},
 		{"no Funnel", status(nodecap.HTTPS), true, "Add Funnel to policy"},
 	} {
-		err := check(tc.st, tc.funnel)
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			err := check(tc.st, tc.funnel)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("%v, want %q", err, tc.want)
+			}
+		})
 	}
+}
+
+func TestAddress(t *testing.T) {
 	if got := address(status(), 443); got != "https://dscd.example.ts.net/" {
 		t.Errorf("address = %s", got)
 	}
@@ -72,110 +81,268 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-func TestSource(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
+// connListener returns one connection.
+type connListener struct {
+	net.Listener
+	conn net.Conn
+}
+
+func (l connListener) Accept() (net.Conn, error) { return l.conn, nil }
+
+func TestFunnelListener(t *testing.T) {
+	certs := httptest.NewUnstartedServer(nil)
+	certs.StartTLS()
+	defer certs.Close()
 	src := netip.MustParseAddrPort("203.0.113.9:4321")
-	if addr, public := Source(tls.Server(&ipn.FunnelConn{Conn: a, Src: src}, nil)); addr != src.String() || !public {
-		t.Errorf("Funnel connection: %q %v", addr, public)
-	}
-	if addr, public := Source(tls.Server(a, nil)); addr != "" || public {
-		t.Errorf("tailnet connection: %q %v", addr, public)
+
+	for _, public := range []bool{true, false} {
+		t.Run(fmt.Sprintf("public=%v", public), func(t *testing.T) {
+			client, inner := net.Pipe()
+			defer client.Close()
+			defer inner.Close()
+			want := inner.RemoteAddr().String()
+			if public {
+				inner = &ipn.FunnelConn{Conn: inner, Src: src}
+				want = src.String()
+			}
+			ln := funnelListener{connListener{conn: tls.Server(inner, certs.TLS)}, certs.TLS}
+			c, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.RemoteAddr().String(); got != want {
+				t.Errorf("RemoteAddr = %s, want %s", got, want)
+			}
+			if got := Public(c); got != public {
+				t.Errorf("Public = %v", got)
+			}
+			// net/http only sets Request.TLS for a *tls.Conn.
+			server, ok := c.(*tls.Conn)
+			if !ok {
+				t.Fatalf("accepted a %T", c)
+			}
+			go tls.Client(client, &tls.Config{InsecureSkipVerify: true}).HandshakeContext(t.Context())
+			if err := server.HandshakeContext(t.Context()); err != nil {
+				t.Errorf("handshake: %v", err)
+			}
+		})
 	}
 }
 
-// fakeNode fails, hangs or works.
+// fakeNode is a device whose state the test sets.
 type fakeNode struct {
 	upErr  error
-	hang   bool // in listen, until closed
-	closed chan struct{}
+	hang   bool // in listen, even after close
+	closed atomic.Bool
+	logins atomic.Int32
+
+	mu sync.Mutex
+	st ipnstate.Status
 }
 
-func (n *fakeNode) up(context.Context) (*ipnstate.Status, error) { return status(), n.upErr }
+func newFakeNode() *fakeNode {
+	n := &fakeNode{st: *status()}
+	n.st.BackendState = ipn.Running.String()
+	return n
+}
+
+func (n *fakeNode) set(f func(*ipnstate.Status)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	f(&n.st)
+}
+
+func (n *fakeNode) start() error { return nil }
+
+func (n *fakeNode) up(ctx context.Context) (*ipnstate.Status, error) {
+	if n.upErr != nil {
+		return nil, n.upErr
+	}
+	for {
+		st, _ := n.status(ctx)
+		if st.BackendState == ipn.Running.String() {
+			return st, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (n *fakeNode) status(context.Context) (*ipnstate.Status, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.st
+	return &st, nil
+}
+
+func (n *fakeNode) login(context.Context) error { n.logins.Add(1); return nil }
 
 func (n *fakeNode) listen() (net.Listener, error) {
 	if n.hang {
-		<-n.closed
-		return nil, net.ErrClosed
+		select {}
 	}
 	return fakeListener{}, nil
 }
 
-func (n *fakeNode) close() { close(n.closed) }
+func (n *fakeNode) close() { n.closed.Store(true) }
 
 type fakeListener struct{ net.Listener }
 
 func (fakeListener) Close() error { return nil }
 
-func TestRunRetries(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		serves := 0
-		s := New(Options{
-			Config: config.Tailscale{Port: 443},
-			Serve: func(ctx context.Context, _ net.Listener) error {
-				if serves++; serves == 1 {
-					return errors.New("broken")
-				}
-				<-ctx.Done()
-				return nil
-			},
-		})
-		start := time.Now()
-		var starts []time.Duration
-		var nodes []*fakeNode
-		s.newNode = func() node {
-			starts = append(starts, time.Since(start))
-			n := &fakeNode{closed: make(chan struct{})}
-			if len(nodes) < 2 {
-				n.upErr = errors.New("no network")
+// run runs a server on nodes, one per session, until the test's end, in a
+// synctest bubble. serve may be nil.
+func run(t *testing.T, serve func(context.Context) error, nodes ...*fakeNode) (logs *observer.ObservedLogs, stop func()) {
+	t.Helper()
+	core, logs := observer.New(zap.InfoLevel)
+	s := New(Options{
+		Config: config.Tailscale{Port: 443}, Log: zap.New(core),
+		Serve: func(ctx context.Context, _ net.Listener) error {
+			if serve != nil {
+				return serve(ctx)
 			}
-			nodes = append(nodes, n)
-			return n
-		}
-		done := make(chan error, 1)
-		go func() { done <- s.Run(ctx) }()
-		time.Sleep(time.Hour)
-		synctest.Wait()
-		// Two failures, then one that served, which resets the delay.
-		want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 20 * time.Second}
-		if len(starts) != len(want) {
-			t.Fatalf("started at %v, want %v", starts, want)
-		}
-		for i := range want {
-			if starts[i] != want[i] {
-				t.Errorf("started at %v, want %v", starts, want)
-				break
-			}
-		}
+			<-ctx.Done()
+			return nil
+		},
+	})
+	next := 0
+	s.newNode = func() node {
+		n := nodes[next]
+		next++
+		return n
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	return logs, func() {
+		t.Helper()
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("Run = %v", err)
 		}
 		for i, n := range nodes {
-			select {
-			case <-n.closed:
-			default:
+			if !n.closed.Load() {
 				t.Errorf("node %d left open", i)
 			}
 		}
+	}
+}
+
+func TestRunRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nodes := []*fakeNode{newFakeNode(), newFakeNode(), newFakeNode(), newFakeNode()}
+		nodes[0].upErr = errors.New("no network")
+		nodes[1].upErr = nodes[0].upErr
+		serves := 0
+		start := time.Now()
+		logs, stop := run(t, func(ctx context.Context) error {
+			if serves++; serves == 1 {
+				return errors.New("broken")
+			}
+			<-ctx.Done()
+			return nil
+		}, nodes...)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		var starts []time.Duration
+		for _, e := range logs.FilterMessage("connecting to Tailscale").All() {
+			starts = append(starts, e.Time.Sub(start))
+		}
+		// Two failures, then one that served, which resets the delay.
+		want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 20 * time.Second}
+		if !slices.Equal(starts, want) {
+			t.Errorf("started at %v, want %v", starts, want)
+		}
+		stop()
 	})
 }
 
-func TestRunStopsWhileListening(t *testing.T) {
+func TestRunReconnectsOnRename(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		s := New(Options{Config: config.Tailscale{Port: 443}})
-		s.newNode = func() node { return &fakeNode{hang: true, closed: make(chan struct{})} }
-		done := make(chan error, 1)
-		go func() { done <- s.Run(ctx) }()
-		synctest.Wait()
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Run = %v", err)
+		nodes := []*fakeNode{newFakeNode(), newFakeNode()}
+		rename := func(st *ipnstate.Status) { st.CertDomains = []string{"alarm.example.ts.net"} }
+		nodes[1].set(rename)
+		logs, stop := run(t, nil, nodes...)
+		time.Sleep(time.Hour)
+		// Not a rename: the domains are unknown while signed out.
+		nodes[0].set(func(st *ipnstate.Status) { st.CertDomains = nil })
+		time.Sleep(time.Hour)
+		if nodes[0].closed.Load() {
+			t.Error("reconnected without a rename")
 		}
+		nodes[0].set(rename)
+		time.Sleep(time.Minute)
+		var urls []string
+		for _, e := range logs.FilterMessage("reachable over Tailscale").All() {
+			urls = append(urls, e.ContextMap()["url"].(string))
+		}
+		if want := []string{"https://dscd.example.ts.net/", "https://alarm.example.ts.net/"}; !slices.Equal(urls, want) {
+			t.Errorf("served at %v, want %v", urls, want)
+		}
+		if w := logs.FilterMessageSnippet("will retry").All(); len(w) != 1 ||
+			!strings.Contains(w[0].ContextMap()["error"].(string), "address changed") {
+			t.Errorf("warnings: %v", w)
+		}
+		stop()
 	})
+}
+
+func TestSignInLinks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newFakeNode()
+		signedOut := func(url string) func(*ipnstate.Status) {
+			return func(st *ipnstate.Status) { st.BackendState, st.AuthURL = ipn.NeedsLogin.String(), url }
+		}
+		// tsnet doesn't always get a link itself, as after a restart with an
+		// expired key.
+		n.set(signedOut(""))
+		logs, stop := run(t, nil, n)
+		time.Sleep(12 * time.Second)
+		if got := n.logins.Load(); got != 1 {
+			t.Errorf("asked for a link %d times, want 1", got)
+		}
+		time.Sleep(time.Minute)
+		if got := n.logins.Load(); got != 2 {
+			t.Errorf("asked for a link %d times after a minute, want 2", got)
+		}
+		n.set(signedOut("https://login.example/1"))
+		time.Sleep(time.Hour)
+		n.set(func(st *ipnstate.Status) { st.BackendState, st.AuthURL = ipn.Running.String(), "" })
+		time.Sleep(time.Hour)
+		n.set(signedOut("https://login.example/2"))
+		time.Sleep(time.Hour)
+		if got := n.logins.Load(); got != 2 {
+			t.Errorf("asked for a link %d times, though it had one", got-2)
+		}
+		if got, want := links(logs), []string{"https://login.example/1", "https://login.example/2"}; !slices.Equal(got, want) {
+			t.Errorf("logged links %v, want %v", got, want)
+		}
+		if got := logs.FilterMessageSnippet("signed out of Tailscale").Len(); got != 1 {
+			t.Errorf("%d sign-outs logged, want 1", got)
+		}
+		stop()
+	})
+}
+
+// links returns the sign-in links logged.
+func links(logs *observer.ObservedLogs) []string {
+	var out []string
+	for _, e := range logs.FilterMessageSnippet("open the link").All() {
+		out = append(out, e.ContextMap()["url"].(string))
+	}
+	return out
+}
+
+// Not in a bubble: like tsnet's, the hung listen is left behind.
+func TestRunStopsWhileListening(t *testing.T) {
+	n := newFakeNode()
+	n.hang = true
+	_, stop := run(t, nil, n)
+	time.Sleep(20 * time.Millisecond)
+	stop()
 }
 
 // relay runs a DERP relay and STUN server on this machine, which a device
@@ -205,7 +372,8 @@ func relay(t *testing.T) *tailcfg.DERPMap {
 }
 
 // TestSignIn runs the real library against Tailscale's test control server:
-// the first sign-in, the settings check, and a key that expires later.
+// the first sign-in, a key that expires, and a restart before signing in
+// again.
 func TestSignIn(t *testing.T) {
 	netns.SetEnabled(false)
 	t.Cleanup(func() { netns.SetEnabled(true) })
@@ -218,19 +386,28 @@ func TestSignIn(t *testing.T) {
 	}
 	control.HTTPTestServer = httptest.NewServer(control)
 	t.Cleanup(control.HTTPTestServer.Close)
+	cfg := config.Tailscale{Hostname: "dscd", Port: 443, StateDir: filepath.Join(t.TempDir(), "ts")}
 
-	core, logs := observer.New(zap.InfoLevel)
-	n := newTSNode(config.Tailscale{Hostname: "dscd", Port: 443, StateDir: filepath.Join(t.TempDir(), "ts")}, zap.New(core))
-	n.srv.ControlURL = control.HTTPTestServer.URL
-	t.Cleanup(n.close)
-
-	links := func() (out []string) {
-		for _, e := range logs.FilterMessageSnippet("open the link").All() {
-			out = append(out, e.ContextMap()["url"].(string))
+	start := func() (*observer.ObservedLogs, func()) {
+		core, logs := observer.New(zap.InfoLevel)
+		s := New(Options{Config: cfg, Log: zap.New(core), Serve: func(ctx context.Context, _ net.Listener) error {
+			<-ctx.Done()
+			return nil
+		}})
+		s.poll = 250 * time.Millisecond
+		s.newNode = func() node {
+			n := newTSNode(cfg, s.log)
+			n.srv.ControlURL = control.HTTPTestServer.URL
+			return n
 		}
-		return out
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Run(ctx) }()
+		stop := sync.OnceFunc(func() { cancel(); <-done })
+		t.Cleanup(stop)
+		return logs, stop
 	}
-	waitFor := func(what string, f func() bool) {
+	waitFor := func(logs *observer.ObservedLogs, what string, f func() bool) {
 		t.Helper()
 		for range 1500 {
 			if f() {
@@ -241,38 +418,35 @@ func TestSignIn(t *testing.T) {
 		t.Fatalf("timed out waiting for %s; log: %v", what, logs.All())
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	type result struct {
-		st  *ipnstate.Status
-		err error
+	logs, stop := start()
+	waitFor(logs, "a sign-in link", func() bool { return len(links(logs)) == 1 })
+	if !control.CompleteAuth(links(logs)[0]) {
+		t.Fatalf("link %s isn't the control server's", links(logs)[0])
 	}
-	c := make(chan result, 1)
-	go func() {
-		st, err := n.up(ctx)
-		c <- result{st, err}
-	}()
-	waitFor("a sign-in link", func() bool { return len(links()) == 1 })
-	if !control.CompleteAuth(links()[0]) {
-		t.Fatalf("link %s isn't the control server's", links()[0])
-	}
-	r := <-c
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if err := check(r.st, false); err != nil {
-		t.Errorf("check: %v", err)
-	}
+	waitFor(logs, "serving", func() bool { return logs.FilterMessage("reachable over Tailscale").Len() == 1 })
+	time.Sleep(500 * time.Millisecond) // let watch see it running
 
-	control.SetExpireAllNodes(true)
-	waitFor("the sign-out", func() bool { return logs.FilterMessageSnippet("signed out of Tailscale").Len() == 1 })
-	// The test server would call the replacement key expired too.
-	control.SetExpireAllNodes(false)
-	waitFor("a second sign-in link", func() bool { return len(links()) == 2 })
-	if !control.CompleteAuth(links()[1]) {
-		t.Fatalf("link %s isn't the control server's", links()[1])
+	// Expire the key, long ago: the test server thinks it is 2020.
+	old := control.AllNodes()[0].Key
+	setExpiry := func(when time.Time, match func(key.NodePublic) bool) {
+		for _, n := range control.AllNodes() {
+			if match(n.Key) {
+				n.KeyExpiry = when
+				control.UpdateNode(n)
+			}
+		}
 	}
-	if _, err := n.srv.Up(ctx); err != nil {
-		t.Errorf("after signing in again: %v", err)
+	setExpiry(time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC), func(k key.NodePublic) bool { return k == old })
+	waitFor(logs, "the sign-out", func() bool { return logs.FilterMessageSnippet("signed out of Tailscale").Len() == 1 })
+	waitFor(logs, "a second sign-in link", func() bool { return len(links(logs)) == 2 })
+	stop()
+
+	logs, _ = start()
+	waitFor(logs, "a sign-in link after a restart", func() bool { return len(links(logs)) == 1 })
+	// The test server copied the old key's expiry to its replacement.
+	setExpiry(time.Time{}, func(k key.NodePublic) bool { return k != old })
+	if !control.CompleteAuth(links(logs)[0]) {
+		t.Fatalf("link %s isn't the control server's", links(logs)[0])
 	}
+	waitFor(logs, "serving again", func() bool { return logs.FilterMessage("reachable over Tailscale").Len() == 1 })
 }

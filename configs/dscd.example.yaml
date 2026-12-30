@@ -100,7 +100,8 @@ tailscale:
   port: 443
   # Holds this device's private key.
   state_dir: /var/lib/dscd/tailscale
-  # An auth key joins without the sign-in link. Used once.
+  # An auth key (tskey-auth-...) joins without the sign-in link. Used once.
+  # OAuth client secrets (tskey-client-...) don't work here.
   # auth_key_file: /etc/dscd/tailscale-auth-key
   # Send the Tailscale library's diagnostic logs to Tailscale.
   log_upload: false

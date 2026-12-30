@@ -132,7 +132,7 @@ func New(cfg *config.Config, opts Options) (*Daemon, error) {
 		d.tailnet = tailnet.New(tailnet.Options{
 			Config: cfg.Tailscale, Log: d.log.Named("tailscale"),
 			Serve: func(ctx context.Context, ln net.Listener) error {
-				return d.http.ServeTailnet(ctx, ln, tailnet.Source)
+				return d.http.ServeTailnet(ctx, ln, tailnet.Public)
 			},
 		})
 	}
@@ -228,10 +228,10 @@ func (d *Daemon) Reload(next *config.Config) {
 	}
 	d.hooks.SetConfig(next.Hooks)
 	d.leftOpen.SetConfig(next.Hooks)
-	if d.http != nil && d.tokenOK("http", d.started.HTTP.Public() || d.started.Tailscale.Enabled, next.HTTP.Token) {
+	if d.http != nil && d.tokenOK("http", minHTTPToken(d.started), next.HTTP.Token) {
 		d.http.SetToken(next.HTTP.Token)
 	}
-	if d.grpc != nil && d.tokenOK("grpc", d.started.GRPC.Public(), next.GRPC.Token) {
+	if d.grpc != nil && d.tokenOK("grpc", minToken(d.started.GRPC), next.GRPC.Token) {
 		d.grpc.SetToken(next.GRPC.Token)
 	}
 	d.log.Info("configuration reloaded", zap.Int("renamed", len(changes)))
@@ -241,14 +241,33 @@ func (d *Daemon) Reload(next *config.Config) {
 }
 
 // tokenOK reports whether a listener can take a new token. The listener
-// stays where it started until a restart, so if it is reachable from other
-// devices there, removing the token would leave it open to them.
-func (d *Daemon) tokenOK(key string, reachable bool, token string) bool {
-	if token == "" && reachable {
-		d.log.Warn("keeping the old " + key + ".token until a restart: the listener is reachable from the network")
+// stays where it started until a restart, so the token must stay good enough
+// for that, whatever the new configuration would allow.
+func (d *Daemon) tokenOK(key string, minLength int, token string) bool {
+	if len(token) < minLength {
+		d.log.Warn("keeping the old "+key+".token until a restart: the listener is reachable by others, and the new token is missing or too short",
+			zap.Int("min_length", minLength))
 		return false
 	}
 	return true
+}
+
+// minHTTPToken is the shortest token the HTTP listeners in c can have.
+func minHTTPToken(c *config.Config) int {
+	switch {
+	case c.Tailscale.Enabled && c.Tailscale.Funnel:
+		return config.MinFunnelTokenLength
+	case c.Tailscale.Enabled:
+		return config.MinTokenLength
+	}
+	return minToken(c.HTTP)
+}
+
+func minToken(l config.Listener) int {
+	if l.Public() {
+		return config.MinTokenLength
+	}
+	return 0
 }
 
 func (d *Daemon) accessCode(_ context.Context, partition int) (string, error) {
