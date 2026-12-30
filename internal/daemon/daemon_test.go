@@ -208,30 +208,48 @@ func TestLevels(t *testing.T) {
 }
 
 func TestReloadKeepsTokenOfPublicListener(t *testing.T) {
-	const token = "0123456789abcdef"
-	cfg := testConfig(t, filepath.Join(t.TempDir(), "out"))
-	cfg.HTTP = config.Listener{Listen: "0.0.0.0:0", Token: token}
-	d, err := New(cfg, Options{Dialer: it100test.New()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	status := func() int {
-		req := httptest.NewRequest("GET", "http://127.0.0.1/api/v1/state", nil)
-		rec := httptest.NewRecorder()
-		d.HTTPHandler().ServeHTTP(rec, req)
-		return rec.Code
-	}
+	const token = "0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name      string
+		listen    string
+		tailscale config.Tailscale
+		next      string // a token too weak for the running listener
+	}{
+		{"address", "0.0.0.0:0", config.Tailscale{}, ""},
+		{"tailnet", "", config.Tailscale{Enabled: true}, ""},
+		{"funnel", "", config.Tailscale{Enabled: true, Funnel: true}, ""},
+		{"funnel, short token", "", config.Tailscale{Enabled: true, Funnel: true}, "0123456789abcdef"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t, filepath.Join(t.TempDir(), "out"))
+			cfg.HTTP = config.Listener{Listen: tc.listen, Token: token}
+			cfg.Tailscale = tc.tailscale
+			d, err := New(cfg, Options{Dialer: it100test.New()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := func(token string) int {
+				req := httptest.NewRequest("GET", "http://127.0.0.1/api/v1/state", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				rec := httptest.NewRecorder()
+				d.HTTPHandler().ServeHTTP(rec, req)
+				return rec.Code
+			}
 
-	// The new address only applies after a restart, so the token stays.
-	next := *cfg
-	next.HTTP = config.Listener{Listen: "127.0.0.1:0"}
-	d.Reload(&next)
-	if got := status(); got != http.StatusUnauthorized {
-		t.Errorf("without a token: HTTP %d, want 401", got)
-	}
-	// A second reload doesn't lift it either.
-	d.Reload(&next)
-	if got := status(); got != http.StatusUnauthorized {
-		t.Errorf("after a second reload: HTTP %d, want 401", got)
+			// The new listener only applies after a restart, so the token
+			// stays. A second reload doesn't lift it either.
+			next := *cfg
+			next.HTTP = config.Listener{Listen: "127.0.0.1:0", Token: tc.next}
+			next.Tailscale = config.Tailscale{}
+			for i := range 2 {
+				d.Reload(&next)
+				if got := status(tc.next); got != http.StatusUnauthorized {
+					t.Errorf("reload %d: the weak token gives HTTP %d, want 401", i+1, got)
+				}
+				if got := status(token); got != http.StatusOK {
+					t.Errorf("reload %d: the old token gives HTTP %d, want 200", i+1, got)
+				}
+			}
+		})
 	}
 }

@@ -1,6 +1,6 @@
 # Development
 
-- Go: 1.27.0 minimum, toolchain pinned to 1.27.5 in `go.mod`. An older system Go switches by itself (`GOTOOLCHAIN=auto`).
+- Go: 1.27.4 minimum (Tailscale requires it), toolchain pinned to 1.27.5 in `go.mod`. An older system Go switches by itself (`GOTOOLCHAIN=auto`).
 - Use the `Makefile`, not ad-hoc `go` commands (`make help` lists targets). Add recurring tasks to it, with a `## description`.
   - `make`: every check, then build into `bin/` (gitignored). `make check`: the checks alone.
   - `make fmt` and `make fix` after writing code, so `check` passes. `make tidy` after changing dependencies.
@@ -26,6 +26,8 @@
 - `it100test.Sim` runs on `net.Pipe` with a simulated baud rate (mismatched traffic is garbled).
 - `panel/testdata/it100-capture.txt` is a real capture (status, labels, time-stamped frames), replayed by `TestReplayCapture`.
 - MQTT tests use an in-process mochi-mqtt broker (test-only dependency); MCP tests the SDK's client over `httptest`.
+- `tailnet.TestSignIn` runs the real tsnet against Tailscale's `testcontrol` and a local relay. A device without a relay never
+  reports Running.
 - Guards worth knowing: `TestSecretsRedacted`, `TestDashboardPathsRelative`, `TestPWAAssets`, `FuzzDecode` (round trips).
 - Dashboard visual checks: headless Firefox through geckodriver, with the simulator behind a TCP listener. On the Linux
   machine Firefox is a snap and can't read `/tmp`.

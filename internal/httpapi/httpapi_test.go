@@ -363,16 +363,15 @@ func TestAuth(t *testing.T) {
 	}
 
 	// A new token ends old sessions.
-	cfg := *mustConfig(t, token+"-new")
-	e.d.Reload(&cfg)
+	e.d.Reload(mustConfig(t, token+"-new"))
 	e.status("GET", "/api/v1/state", nil, 401, "Cookie", cookie)
 	e.status("GET", "/api/v1/state", nil, 200, "Authorization", "Bearer "+token+"-new")
 
-	// Guessing is rate limited.
-	for range 10 {
+	// Strangers' wrong guesses don't lock out the owner.
+	for range 20 {
 		e.do("POST", "/api/v1/login", map[string]string{"token": "guess"})
 	}
-	e.status("POST", "/api/v1/login", map[string]string{"token": token + "-new"}, 429)
+	e.status("POST", "/api/v1/login", map[string]string{"token": token + "-new"}, 204)
 }
 
 func mustConfig(t *testing.T, tok string) *config.Config {

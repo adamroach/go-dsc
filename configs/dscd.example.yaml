@@ -81,6 +81,31 @@ mcp:
   # alarms and keypad keys are never available over MCP.
   commands: false
 
+tailscale:
+  # Also serve the http API and dashboard at https://dscd.<tailnet>.ts.net,
+  # reachable from your Tailscale devices anywhere. dscd joins the tailnet by
+  # itself; no other Tailscale software is needed on this computer. Needs
+  # http.token. On the first start, open the sign-in link in dscd's log.
+  # Changes here need a restart.
+  enabled: false
+  # Publish the API (/api/v1) to the whole internet with Tailscale Funnel, so
+  # phones need no Tailscale app. http.token is then all that protects the
+  # panel, including its panic alarms, so it must be random and at least 24
+  # characters.
+  funnel: false
+  # This device's name. It ends up in public certificate logs, so don't
+  # reveal an address.
+  hostname: dscd
+  # The HTTPS port. Funnel only allows 443, 8443 and 10000.
+  port: 443
+  # Holds this device's private key.
+  state_dir: /var/lib/dscd/tailscale
+  # An auth key (tskey-auth-...) joins without the sign-in link. Used once.
+  # OAuth client secrets (tskey-client-...) don't work here.
+  # auth_key_file: /etc/dscd/tailscale-auth-key
+  # Send the Tailscale library's diagnostic logs to Tailscale.
+  log_upload: false
+
 mqtt:
   # The broker: mqtt://host:1883, mqtts://host:8883 (TLS), ws:// or wss://.
   # Empty (the default) turns the bridge off.

@@ -36,7 +36,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,22 +65,26 @@ type Server struct {
 	opts    Options
 	view    *view.Service
 	log     *zap.Logger
-	token   atomic.Pointer[string]
+	auth    atomic.Pointer[auth]
 	handler http.Handler
-
-	failMu   sync.Mutex
-	failures []time.Time
 }
 
-// Session cookie, login and stream limits.
+// auth is the token in force. ended is cancelled when another replaces it.
+type auth struct {
+	token string // empty: no authentication
+	ended context.Context
+	end   context.CancelFunc
+}
+
+// Session cookie, body and stream limits.
 const (
-	cookieName      = "dscd_session"
-	cookieMaxAge    = 30 * 24 * time.Hour
-	maxLoginFails   = 10 // per loginFailWindow, across all clients
-	loginFailWindow = time.Minute
-	maxBody         = 4 << 10
-	ssePing         = 25 * time.Second
-	sseWriteWait    = 30 * time.Second
+	cookieName   = "dscd_session"
+	cookieMaxAge = 30 * 24 * time.Hour
+	maxBody      = 4 << 10
+	ssePing      = 25 * time.Second
+	sseWriteWait = 30 * time.Second
+	// tailnetMaxHeader limits what strangers can make dscd read and log.
+	tailnetMaxHeader = 16 << 10
 )
 
 // New returns a server.
@@ -95,9 +98,20 @@ func New(opts Options) *Server {
 	return s
 }
 
-// SetToken changes the token, e.g. after a config reload. Sessions made
-// with the old token end.
-func (s *Server) SetToken(t string) { s.token.Store(&t) }
+// SetToken changes the token, e.g. after a config reload. Sessions and
+// event streams that began with the old token end.
+func (s *Server) SetToken(t string) {
+	if old := s.auth.Load(); old != nil && old.token == t {
+		return
+	}
+	a := &auth{token: t}
+	a.ended, a.end = context.WithCancel(context.Background())
+	if old := s.auth.Swap(a); old != nil {
+		old.end()
+	}
+}
+
+func (s *Server) token() string { return s.auth.Load().token }
 
 // Handler returns the server's handler.
 func (s *Server) Handler() http.Handler { return s.handler }
@@ -111,10 +125,51 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Serve(ctx, ln)
 }
 
-// Serve serves HTTP on ln until ctx is done.
+// Serve serves HTTP on ln, or HTTPS with Options.CertFile, until ctx is done.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{
-		Handler:           s.handler,
+	srv := s.newHTTPServer(ctx, s.handler)
+	if s.opts.CertFile == "" {
+		return s.serve(ctx, srv, ln, "http", srv.Serve)
+	}
+	return s.serve(ctx, srv, ln, "https", func(ln net.Listener) error {
+		return srv.ServeTLS(ln, s.opts.CertFile, s.opts.KeyFile)
+	})
+}
+
+// ServeTailnet serves on ln, which does its own TLS, until ctx is done.
+// Connections that public reports as coming from the internet only reach
+// /api/v1.
+func (s *Server) ServeTailnet(ctx context.Context, ln net.Listener, public func(net.Conn) bool) error {
+	srv := s.newHTTPServer(ctx, s.publicOnly(s.handler))
+	srv.MaxHeaderBytes = tailnetMaxHeader
+	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, publicKey{}, public(c))
+	}
+	return s.serve(ctx, srv, ln, "https", srv.Serve)
+}
+
+// publicKey is the context key for whether a connection is public.
+type publicKey struct{}
+
+// publicOnly hides all but the API from public connections. A connection
+// that ConnContext didn't mark counts as public.
+func (s *Server) publicOnly(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		public, ok := r.Context().Value(publicKey{}).(bool)
+		if (public || !ok) && !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			// At debug, and cut short, so strangers can't flood the log.
+			s.log.Debug("refused a request from the internet",
+				zap.String("path", fmt.Sprintf("%.100s", r.URL.Path)), zap.String("remote", r.RemoteAddr))
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) newHTTPServer(ctx context.Context, h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -122,21 +177,15 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		ErrorLog:    zap.NewStdLog(s.log.Named("server")),
 	}
-	scheme := "http"
-	if s.opts.CertFile != "" {
-		scheme = "https"
-	}
-	s.log.Info("serving", zap.String("url", scheme+"://"+ln.Addr().String()+"/"),
-		zap.Bool("auth", *s.token.Load() != ""))
+}
 
+// serve runs start, one of srv's Serve methods, on ln until ctx is done.
+func (s *Server) serve(ctx context.Context, srv *http.Server, ln net.Listener, scheme string,
+	start func(net.Listener) error) error {
+	s.log.Info("serving", zap.String("url", scheme+"://"+ln.Addr().String()+"/"),
+		zap.Bool("auth", s.token() != ""))
 	errc := make(chan error, 1)
-	go func() {
-		if s.opts.CertFile != "" {
-			errc <- srv.ServeTLS(ln, s.opts.CertFile, s.opts.KeyFile)
-		} else {
-			errc <- srv.Serve(ln)
-		}
-	}()
+	go func() { errc <- start(ln) }()
 	select {
 	case err := <-errc:
 		return fmt.Errorf("http: %w", err)
@@ -215,7 +264,7 @@ func (s *Server) routes() http.Handler {
 // header still has the page's name. With a token, the page has no session.
 func (s *Server) checkHost(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if *s.token.Load() == "" && !loopbackHost(r.Host) && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
+		if s.token() == "" && !loopbackHost(r.Host) && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
 			s.log.Warn("refused a request for another host", zap.String("host", r.Host), zap.String("remote", r.RemoteAddr))
 			writeError(w, http.StatusForbidden,
 				"without http.token, dscd only answers to localhost; set a token, or have the proxy send its own Host header")
@@ -243,8 +292,7 @@ func (s *Server) sessionValue(token string) string {
 
 func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
-func (s *Server) authenticated(r *http.Request) bool {
-	token := *s.token.Load()
+func (s *Server) authenticated(r *http.Request, token string) bool {
 	if token == "" {
 		return true
 	}
@@ -259,19 +307,28 @@ func (s *Server) authenticated(r *http.Request) bool {
 
 func (s *Server) authed(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authenticated(r) {
+		a := s.auth.Load()
+		if !s.authenticated(r, a.token) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="dscd"`)
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
+		}
+		if r.Method == http.MethodGet {
+			// Event streams (ours and MCP's) must not outlive the token.
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(a.ended, cancel)()
+			r = r.WithContext(ctx)
 		}
 		h.ServeHTTP(w, r)
 	})
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	token := s.token()
 	writeJSON(w, http.StatusOK, map[string]bool{
-		"auth_required": *s.token.Load() != "",
-		"authenticated": s.authenticated(r),
+		"auth_required": token != "",
+		"authenticated": s.authenticated(r, token),
 	})
 }
 
@@ -282,17 +339,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	token := *s.token.Load()
+	token := s.token()
 	if token == "" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if s.tooManyFailures() {
-		writeError(w, http.StatusTooManyRequests, "too many failed logins; try again in a minute")
-		return
-	}
 	if !equal(req.Token, token) {
-		s.recordFailure()
 		s.log.Warn("failed dashboard login", zap.String("remote", r.RemoteAddr))
 		writeError(w, http.StatusUnauthorized, "wrong token")
 		return
@@ -311,22 +363,6 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteStrictMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) tooManyFailures() bool {
-	s.failMu.Lock()
-	defer s.failMu.Unlock()
-	cutoff := time.Now().Add(-loginFailWindow)
-	for len(s.failures) > 0 && s.failures[0].Before(cutoff) {
-		s.failures = s.failures[1:]
-	}
-	return len(s.failures) >= maxLoginFails
-}
-
-func (s *Server) recordFailure() {
-	s.failMu.Lock()
-	defer s.failMu.Unlock()
-	s.failures = append(s.failures, time.Now())
 }
 
 // Reading state.

@@ -23,7 +23,7 @@ IT-100 ─────────────────────── dsc
                                        └── hooks: programs, webhooks
 ```
 
-Requires Go 1.27 or later.
+Requires Go 1.27.4 or later.
 
 ## Quick start without a panel
 
@@ -169,6 +169,64 @@ token once more after installing.
 
 [mobile-dsc](https://github.com/adamroach/mobile-dsc) has native clients
 for iPhone, iPad and Android that connect to your own `dscd` server.
+
+### Remote access with Tailscale
+
+dscd can make itself reachable from anywhere through
+[Tailscale](https://tailscale.com), with no port forwarding, static address
+or other software on its computer. There are two ways:
+
+| | Private (`tailscale.enabled`) | Public (`tailscale.funnel` too) |
+|---|---|---|
+| Who can connect | Devices in your Tailscale network (tailnet) | Anyone on the internet who has `http.token` |
+| Phones need | The Tailscale app, signed in | Nothing extra |
+| What they reach | The dashboard, API and MCP | Only the API (`/api/v1`), which the mobile apps use |
+
+In public mode the token is all that protects the panel: whoever has it can
+arm the system, press keypad keys and raise panic alarms. Devices in the
+tailnet still reach everything, at the same address.
+
+1. Sign up at [tailscale.com](https://tailscale.com). On the admin
+   console's [DNS page](https://login.tailscale.com/admin/dns), turn on
+   MagicDNS and HTTPS certificates. For public mode, also open [Access
+   controls](https://login.tailscale.com/admin/acls), expand **Funnel** and
+   select **Add Funnel to policy**.
+2. Create a random token:
+
+   ```sh
+   openssl rand -base64 24 | sudo tee /etc/dscd/http-token >/dev/null
+   sudo chown root:dscd /etc/dscd/http-token
+   sudo chmod 0640 /etc/dscd/http-token
+   ```
+
+3. Turn it on in `dscd.yaml`, and restart dscd:
+
+   ```yaml
+   http:
+     listen: 127.0.0.1:8080
+     token_file: /etc/dscd/http-token
+   tailscale:
+     enabled: true
+     funnel: false   # true for public mode
+   ```
+
+4. Open the sign-in link that dscd logs (`journalctl -u dscd`). If a setting
+   is missing in the admin console, the log says which; dscd keeps trying.
+5. On the [Machines page](https://login.tailscale.com/admin/machines), choose
+   **Disable key expiry** for dscd. Otherwise it must sign in again every 180
+   days (it logs a new link then).
+6. Enter the `https://dscd.<tailnet>.ts.net/` address from the log, and the
+   token, in the app or browser. A new public address can take 10 minutes to
+   start working.
+
+The device's name appears in public certificate logs, so expect strangers to
+find a public address. If the token leaks or a phone is lost, change the
+token and reload dscd: that signs out every client. Problems with Tailscale
+never affect the panel, hooks or local access.
+
+If Tailscale already runs on dscd's computer, `sudo tailscale serve --bg
+8080` also gives private access, without `tailscale.enabled`. Don't confuse
+it with `tailscale funnel`, which would publish the dashboard and MCP as well.
 
 ### gRPC and the dsc client
 

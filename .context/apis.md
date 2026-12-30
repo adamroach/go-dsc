@@ -34,9 +34,12 @@
 - Routes are in the package doc in `server.go`. JSON is `view`'s snake_case model (`model.go`), not `panel` structs.
 - SSE event names: `state`, `zone`, `partition`, `keypad`, `troubles`, `thermostat`, `link`, `activity`.
 - With `http.token`, `/api/v1` needs a Bearer token or the cookie from `POST /api/v1/login`. The cookie holds an HMAC of the
-  token, is HttpOnly and SameSite=Strict; changing the token ends sessions. Failed logins are limited globally (10/min).
+  token, is HttpOnly and SameSite=Strict; changing the token ends sessions and streams.
+  Wrong tokens aren't limited: guessing one is infeasible, and a shared limit would let strangers lock out the owner.
 - Without a token, only loopback Host values are accepted (except `/healthz` and `/readyz`), against DNS rebinding. A proxy that
   preserves Host therefore needs `http.token`.
+- `ServeTailnet` serves the Tailscale listener, which does its own TLS. Connections that came through Funnel only reach
+  `/api/v1`. What strangers send is logged at debug and cut short, so they can't flood the log. Panic alarms stay available there: the author decided the token suffices.
 - Hardening: `http.CrossOriginProtection` guards writes, POSTs must be JSON, and a strict CSP means no inline script or style.
 
 ## `internal/grpcapi` and `cmd/dsc`

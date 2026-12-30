@@ -9,7 +9,7 @@ Correctness:
 - Home Assistant can't arm away without a code: the template probably sends the text `None`.
 - A reload while the link is down, or in the 30s after, can fire a passed `zone_left_open` (tested).
 - Restored history can give a wrong `Changed`, and a first report of "armed" sets `Changed` to now (tested).
-- Open SSE and gRPC streams outlive a token change (SSE tested).
+- Open gRPC streams outlive a token change.
 - Webhook `retries: 0` means 3 (tested). A webhook answered with a 301/302 counts as delivered.
 - `dsc arm` exits 0 when the panel doesn't confirm. `dsc` commands other than reads ignore `--json`, though the README says all
   take it.
